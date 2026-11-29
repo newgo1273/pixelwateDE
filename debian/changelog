@@ -1,3 +1,9 @@
+pixelwatede (1.0-4) unstable; urgency=medium
+
+  * Select the newest matching Debian package from release assets.
+
+ -- PixelwateDE Maintainers <newgo1273@users.noreply.github.com>  Sun, 29 Nov 2026 17:19:00 +0700
+
 pixelwatede (1.0-3) unstable; urgency=medium
 
   * Build native Debian packages for amd64 and arm64.

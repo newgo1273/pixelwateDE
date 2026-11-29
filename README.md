@@ -39,9 +39,9 @@ The `v1.0.1` broker prerelease provides Debian packages for amd64 and 64-bit ARM
 
 ```bash
 # PC/amd64:
-wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-3_amd64.deb
+wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-4_amd64.deb
 # Raspberry Pi/arm64:
-wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-3_arm64.deb
+wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-4_arm64.deb
 sudo apt install ./pixelwatede.deb
 ```
 

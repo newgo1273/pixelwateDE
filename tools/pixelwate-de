@@ -81,6 +81,7 @@ if ! release_info="$(
     python3 - "$work_dir/release.json" "$architecture" <<'PY'
 import json
 import re
+import subprocess
 import sys
 from urllib.parse import urlparse
 
@@ -91,6 +92,7 @@ architecture = sys.argv[2]
 asset_pattern = re.compile(
     rf"pixelwatede_([0-9][A-Za-z0-9.+:~\-]*)_{re.escape(architecture)}\.deb"
 )
+newest_package = None
 
 for release in releases:
     for asset in release.get("assets", []):
@@ -111,12 +113,21 @@ for release in releases:
         ):
             continue
 
-        print(f"{match.group(1)}\t{name}\t{url.geturl()}\t{digest[7:]}")
-        raise SystemExit(0)
+        candidate = (match.group(1), name, url.geturl(), digest[7:])
+        if newest_package is None or subprocess.run(
+            ["dpkg", "--compare-versions", candidate[0], "gt", newest_package[0]],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode == 0:
+            newest_package = candidate
 
-raise SystemExit(
-    f"No published PixelwateDE {architecture} package with a verifiable checksum was found."
-)
+if newest_package is None:
+    raise SystemExit(
+        f"No published PixelwateDE {architecture} package with a verifiable checksum was found."
+    )
+
+print("\t".join(newest_package))
 PY
 )"; then
     echo "Could not read a valid PixelwateDE package from GitHub Releases." >&2
