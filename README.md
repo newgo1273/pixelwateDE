@@ -37,11 +37,19 @@ The ISO is a live image; no bare-metal installation is needed for the first chec
 The amd64 Debian package is published as a GitHub Release asset. Download it, then use apt to install it and its Debian dependencies:
 
 ```bash
-wget https://github.com/newgo1273/pixelwateDE/releases/latest/download/pixelwatede_1.0-1_amd64.deb
-sudo apt install ./pixelwatede_1.0-1_amd64.deb
+wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/latest/download/pixelwatede_1.0-2_amd64.deb
+sudo apt install ./pixelwatede.deb
 ```
 
-The package installs PixelwateDE 1.0 ("Rocket"), Pile Manager, the existing MN2 apps, and the tty1 systemd service. It does not enable or start the desktop automatically. To launch it, switch to another tty (for example `Ctrl+Alt+F2`) and run:
+The package installs PixelwateDE 1.0 ("Rocket"), Pile Manager, the existing MN2 apps, the `pixelwate-de` updater, and the tty1 systemd service. After installation, check for and install a newer GitHub Release with:
+
+```bash
+sudo pixelwate-de update
+```
+
+Use `pixelwate-de --help` to see the available command and `pixelwate-de --version` (or `-v`) to show the installed version. The updater compares Debian package versions, verifies the downloaded release asset against GitHub's SHA-256 digest, and uses apt to install a newer release. It reports when the installed package is already current. It does not add a third-party apt repository or silently run in the background. The updater is included in the live image too; on other systems install `curl`, `python3`, and `ca-certificates` if they are missing.
+
+The package does not enable or start the desktop automatically. To launch it, switch to another tty (for example `Ctrl+Alt+F2`) and run:
 
 ```bash
 sudo systemctl enable --now "pixelwatede@$(id -un).service"

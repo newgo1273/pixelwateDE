@@ -20,5 +20,8 @@ xfce4
 xfce4-terminal
 thunar
 dbus-x11
+ca-certificates
+curl
+python3
 fonts-dejavu-core
 adwaita-gtk-theme

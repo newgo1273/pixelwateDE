@@ -110,6 +110,8 @@ install -m 0755 "${PROJECT_DIR}/apps/exploration.sh" "${MN2_STAGE}/apps/explorat
 install -m 0755 "${PROJECT_DIR}/apps/expidition.sh" "${MN2_STAGE}/apps/expidition"
 install -m 0755 "${PROJECT_DIR}/debian-live/config/includes.chroot/usr/local/sbin/mn2-pixewate-start" \
     "${INCLUDES}/usr/local/sbin/mn2-pixewate-start"
+install -m 0755 "${PROJECT_DIR}/tools/pixelwate-de" \
+    "${INCLUDES}/usr/local/bin/pixelwate-de"
 chmod 0755 "${INCLUDES}/etc/skel/.xinitrc"
 
 mkdir -p "${INCLUDES}/usr/local/bin"

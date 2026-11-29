@@ -24,15 +24,29 @@ jobs:
 
       - name: Build and test Debian package
         run: |
+          bash -n tools/pixelwate-de
+          ./tools/pixelwate-de --help
+          ./tools/pixelwate-de -v
+          ./tools/pixelwate-de --version
+          if output="$(./tools/pixelwate-de update 2>&1)"; then
+            echo "Updater unexpectedly allowed a non-root update." >&2
+            exit 1
+          fi
+          grep -q 'sudo pixelwate-de update' <<< "$output"
           dpkg-buildpackage -us -uc -b
-          dpkg-deb --info ../pixelwatede_1.0-1_amd64.deb
+          package="$(find .. -maxdepth 1 -type f -name 'pixelwatede_*_amd64.deb' -print -quit)"
+          test -n "$package"
+          dpkg-deb --info "$package"
+          dpkg-deb --contents "$package" | grep -q './usr/bin/pixelwate-de'
 
       - name: Publish GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          package="$(find .. -maxdepth 1 -type f -name 'pixelwatede_*_amd64.deb' -print -quit)"
+          test -n "$package"
           gh release create "${GITHUB_REF_NAME}" \
-            ../pixelwatede_1.0-1_amd64.deb \
+            "$package" \
             --title "PixelwateDE 1.0 'Rocket'" \
-            --notes "Debian amd64 package for PixelwateDE 1.0 (code name Rocket). Install with: sudo apt install ./pixelwatede_1.0-1_amd64.deb"
+            --notes "Debian amd64 package for PixelwateDE 1.0 (code name Rocket). To check for updates after installing: sudo pixelwate-de update"

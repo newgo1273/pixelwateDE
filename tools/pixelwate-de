@@ -1,0 +1,150 @@
+#!/bin/bash
+set -euo pipefail
+
+readonly RELEASE_API="https://api.github.com/repos/newgo1273/pixelwateDE/releases/latest"
+readonly PACKAGE_NAME="pixelwatede"
+
+usage() {
+    cat <<'EOF'
+Usage: pixelwate-de update
+
+Check the latest PixelwateDE amd64 GitHub release and install it if newer.
+
+Options:
+  -h, --help       Show this help and available commands.
+  -v, --version    Show the PixelwateDE version.
+
+The update operation must run as root; use: sudo pixelwate-de update
+EOF
+}
+
+case "${1:-}" in
+    --help|-h|help)
+        usage
+        exit 0
+        ;;
+    --version|-v|version)
+        if command -v dpkg-query >/dev/null 2>&1 &&
+            installed_version="$(dpkg-query -W -f='${Version}' "$PACKAGE_NAME" 2>/dev/null)"; then
+            printf "pixelwate-de PixelwateDE 1.0 'Rocket' (package %s)\n" "$installed_version"
+        else
+            printf "pixelwate-de PixelwateDE 1.0 'Rocket'\n"
+        fi
+        exit 0
+        ;;
+    update)
+        if [[ $# -ne 1 ]]; then
+            usage >&2
+            exit 2
+        fi
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac
+
+if (( EUID != 0 )); then
+    echo "PixelwateDE updates need root privileges. Run: sudo pixelwate-de update" >&2
+    exit 1
+fi
+
+if [[ "$(dpkg --print-architecture)" != "amd64" ]]; then
+    echo "The published PixelwateDE package currently supports amd64 only." >&2
+    exit 1
+fi
+
+for command in curl python3 dpkg-query dpkg apt-get sha256sum; do
+    if ! command -v "$command" >/dev/null 2>&1; then
+        echo "Cannot update PixelwateDE: required command '$command' is missing." >&2
+        exit 1
+    fi
+done
+
+if ! current_version="$(dpkg-query -W -f='${Version}' "$PACKAGE_NAME" 2>/dev/null)"; then
+    echo "PixelwateDE is not installed as a Debian package; install it before updating." >&2
+    exit 1
+fi
+
+work_dir="$(mktemp -d "${TMPDIR:-/tmp}/pixelwate-de-update.XXXXXX")"
+trap 'rm -rf -- "$work_dir"' EXIT
+
+curl --fail --silent --show-error --location \
+    --retry 2 \
+    --header 'Accept: application/vnd.github+json' \
+    --header 'X-GitHub-Api-Version: 2022-11-28' \
+    --header 'User-Agent: pixelwate-de-updater' \
+    "$RELEASE_API" > "$work_dir/release.json"
+
+if ! release_info="$(
+    python3 - "$work_dir/release.json" <<'PY'
+import json
+import re
+import sys
+from urllib.parse import urlparse
+
+with open(sys.argv[1], encoding="utf-8") as release_file:
+    release = json.load(release_file)
+
+for asset in release.get("assets", []):
+    name = asset.get("name", "")
+    match = re.fullmatch(r"pixelwatede_([0-9][A-Za-z0-9.+:~\-]*)_amd64\.deb", name)
+    if not match:
+        continue
+
+    url = urlparse(asset.get("browser_download_url", ""))
+    digest = asset.get("digest", "")
+    expected_path = f"/{release.get('tag_name', '')}/{name}"
+    if (
+        url.scheme != "https"
+        or url.hostname != "github.com"
+        or url.path != f"/newgo1273/pixelwateDE/releases/download{expected_path}"
+        or url.query
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+    ):
+        continue
+
+    print(f"{match.group(1)}\t{name}\t{url.geturl()}\t{digest[7:]}")
+    break
+else:
+    raise SystemExit("Latest GitHub release has no verifiable PixelwateDE amd64 package.")
+PY
+)"; then
+    echo "Could not read a valid PixelwateDE package from the latest GitHub release." >&2
+    exit 1
+fi
+
+IFS=$'\t' read -r latest_version asset_name asset_url expected_sha256 <<< "$release_info"
+if [[ -z "$latest_version" || -z "$asset_name" || -z "$asset_url" || -z "$expected_sha256" ]]; then
+    echo "Latest GitHub release returned incomplete package information." >&2
+    exit 1
+fi
+
+if dpkg --compare-versions "$current_version" ge "$latest_version"; then
+    printf 'PixelwateDE is up to date (installed %s; latest %s).\n' \
+        "$current_version" "$latest_version"
+    exit 0
+fi
+
+package_path="${work_dir}/${asset_name}"
+printf 'Updating PixelwateDE: %s -> %s\n' "$current_version" "$latest_version"
+curl --fail --silent --show-error --location \
+    --retry 2 \
+    --header 'User-Agent: pixelwate-de-updater' \
+    "$asset_url" --output "$package_path"
+
+actual_sha256="$(sha256sum "$package_path")"
+actual_sha256="${actual_sha256%% *}"
+if [[ "$actual_sha256" != "$expected_sha256" ]]; then
+    echo "Downloaded package checksum does not match GitHub's release digest; refusing to install." >&2
+    exit 1
+fi
+
+apt-get install --yes -- "$package_path"
+
+installed_version="$(dpkg-query -W -f='${Version}' "$PACKAGE_NAME")"
+if ! dpkg --compare-versions "$installed_version" ge "$latest_version"; then
+    echo "Update did not install the expected version ${latest_version} (installed ${installed_version})." >&2
+    exit 1
+fi
+printf 'PixelwateDE updated to %s.\n' "$installed_version"

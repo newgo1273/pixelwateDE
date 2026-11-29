@@ -40,6 +40,7 @@ override_dh_auto_install:
 	install -D -m 0755 build/pixewate "$$pkg/mn2/wmde/pixewate"; \
 	install -d "$$pkg/usr/bin"; \
 	ln -s ../../mn2/wmde/pixewate "$$pkg/usr/bin/pixelwatede"; \
+	install -m 0755 tools/pixelwate-de "$$pkg/usr/bin/pixelwate-de"; \
 	install -d "$$pkg/mn2/apps" "$$pkg/mn2/config"; \
 	for app in build/apps/*; do install -m 0755 "$$app" "$$pkg/mn2/apps/$${app##*/}"; done; \
 	for script in mn2-oobe mn2-session mn2-logout mn2-switch-de mn2-res; do \
