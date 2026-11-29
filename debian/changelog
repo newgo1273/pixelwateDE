@@ -1,3 +1,10 @@
+pixelwatede (1.0-3) unstable; urgency=medium
+
+  * Build native Debian packages for amd64 and arm64.
+  * Use a stable working directory for the tty1 service.
+
+ -- PixelwateDE Maintainers <newgo1273@users.noreply.github.com>  Sun, 29 Nov 2026 17:10:54 +0700
+
 pixelwatede (1.0-2) unstable; urgency=medium
 
   * Add root-only command to check GitHub for and install newer releases.

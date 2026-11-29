@@ -7,7 +7,7 @@ Standards-Version: 4.7.0
 Rules-Requires-Root: no
 
 Package: pixelwatede
-Architecture: amd64
+Architecture: amd64 arm64
 Depends: ${shlibs:Depends}, ${misc:Depends}, bash, ca-certificates, coreutils, curl, libcrypt1, python3, systemd
 X-PixelwateDE-Codename: Rocket
 Description: PixelwateDE 1.0 "Rocket" tty framebuffer desktop

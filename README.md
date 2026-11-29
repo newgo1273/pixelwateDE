@@ -2,7 +2,8 @@
 
 PixelwateDE is the tty-first framebuffer desktop from the Monolithic2ic project.
 
-- **Base:** Debian 13 (Trixie) Live, amd64, with Debian's Linux kernel, systemd and udev.
+- **Release codenames:** PixelwateDE 1.0 is **Rocket**. Version 1.0.1, codename **broker**, is an installable GitHub pre-release for testing, not a final release. The planned sequence continues with 2.0 **Medkit**, 3.0 **Shuriken**, 4.0 **Banhammer**, and 5.0 **Skateboard**; versions 2.0–5.0 are not released yet.
+- **Base:** Debian 13 (Trixie) Live, amd64, with Debian's Linux kernel, systemd and udev. Raspberry Pi installs use the separate 64-bit ARM Debian package.
 - **Default desktop:** PixelwateDE, a Rust, CPU-rendered pixel desktop that starts directly on Linux tty1 without X11 or Wayland. Its Start menu, taskbar, draggable/minimizable windows, four workspaces, custom cursor, and bundled logo follow the orange-and-dark PixelwateDE design.
 - **Built-in file manager:** Pile Manager opens from the desktop, Pixel Menu, or Welcome Guide. Browse Home, system, mount, media, and MN2 locations; open folders and read-only previews of small text files.
 - **Welcome Guide:** Opens on the desktop at startup and introduces PixelwateDE, Pile Manager, and the workspace and keyboard shortcuts.
@@ -34,14 +35,17 @@ The ISO is a live image; no bare-metal installation is needed for the first chec
 
 ## Install PixelwateDE with apt
 
-The amd64 Debian package is published as a GitHub Release asset. Download it, then use apt to install it and its Debian dependencies:
+The `v1.0.1` broker prerelease provides Debian packages for amd64 and 64-bit ARM (`arm64`, for 64-bit Raspberry Pi OS/Debian). Use the asset matching the system architecture:
 
 ```bash
-wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/latest/download/pixelwatede_1.0-2_amd64.deb
+# PC/amd64:
+wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-3_amd64.deb
+# Raspberry Pi/arm64:
+wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-3_arm64.deb
 sudo apt install ./pixelwatede.deb
 ```
 
-The package installs PixelwateDE 1.0 ("Rocket"), Pile Manager, the existing MN2 apps, the `pixelwate-de` updater, and the tty1 systemd service. After installation, check for and install a newer GitHub Release with:
+This `v1.0.1` broker pre-release remains downloadable while it is being tested; it packages the PixelwateDE 1.0 ("Rocket") product. The package installs Pile Manager, the existing MN2 apps, the `pixelwate-de` updater, and the tty1 systemd service. After installation, check for and install a newer GitHub Release (including prereleases) with:
 
 ```bash
 sudo pixelwate-de update

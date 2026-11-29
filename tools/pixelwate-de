@@ -1,14 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 
-readonly RELEASE_API="https://api.github.com/repos/newgo1273/pixelwateDE/releases/latest"
+readonly RELEASE_API="https://api.github.com/repos/newgo1273/pixelwateDE/releases?per_page=100"
 readonly PACKAGE_NAME="pixelwatede"
 
 usage() {
     cat <<'EOF'
 Usage: pixelwate-de update
 
-Check the latest PixelwateDE amd64 GitHub release and install it if newer.
+Check the latest PixelwateDE amd64/arm64 GitHub release and install it if newer.
 
 Options:
   -h, --help       Show this help and available commands.
@@ -49,8 +49,9 @@ if (( EUID != 0 )); then
     exit 1
 fi
 
-if [[ "$(dpkg --print-architecture)" != "amd64" ]]; then
-    echo "The published PixelwateDE package currently supports amd64 only." >&2
+architecture="$(dpkg --print-architecture)"
+if [[ "$architecture" != "amd64" && "$architecture" != "arm64" ]]; then
+    echo "PixelwateDE updates currently support amd64 and arm64 only." >&2
     exit 1
 fi
 
@@ -77,40 +78,48 @@ curl --fail --silent --show-error --location \
     "$RELEASE_API" > "$work_dir/release.json"
 
 if ! release_info="$(
-    python3 - "$work_dir/release.json" <<'PY'
+    python3 - "$work_dir/release.json" "$architecture" <<'PY'
 import json
 import re
 import sys
 from urllib.parse import urlparse
 
 with open(sys.argv[1], encoding="utf-8") as release_file:
-    release = json.load(release_file)
+    releases = json.load(release_file)
 
-for asset in release.get("assets", []):
-    name = asset.get("name", "")
-    match = re.fullmatch(r"pixelwatede_([0-9][A-Za-z0-9.+:~\-]*)_amd64\.deb", name)
-    if not match:
-        continue
+architecture = sys.argv[2]
+asset_pattern = re.compile(
+    rf"pixelwatede_([0-9][A-Za-z0-9.+:~\-]*)_{re.escape(architecture)}\.deb"
+)
 
-    url = urlparse(asset.get("browser_download_url", ""))
-    digest = asset.get("digest", "")
-    expected_path = f"/{release.get('tag_name', '')}/{name}"
-    if (
-        url.scheme != "https"
-        or url.hostname != "github.com"
-        or url.path != f"/newgo1273/pixelwateDE/releases/download{expected_path}"
-        or url.query
-        or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
-    ):
-        continue
+for release in releases:
+    for asset in release.get("assets", []):
+        name = asset.get("name", "")
+        match = asset_pattern.fullmatch(name)
+        if not match:
+            continue
 
-    print(f"{match.group(1)}\t{name}\t{url.geturl()}\t{digest[7:]}")
-    break
-else:
-    raise SystemExit("Latest GitHub release has no verifiable PixelwateDE amd64 package.")
+        url = urlparse(asset.get("browser_download_url", ""))
+        digest = asset.get("digest", "")
+        expected_path = f"/{release.get('tag_name', '')}/{name}"
+        if (
+            url.scheme != "https"
+            or url.hostname != "github.com"
+            or url.path != f"/newgo1273/pixelwateDE/releases/download{expected_path}"
+            or url.query
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+        ):
+            continue
+
+        print(f"{match.group(1)}\t{name}\t{url.geturl()}\t{digest[7:]}")
+        raise SystemExit(0)
+
+raise SystemExit(
+    f"No published PixelwateDE {architecture} package with a verifiable checksum was found."
+)
 PY
 )"; then
-    echo "Could not read a valid PixelwateDE package from the latest GitHub release." >&2
+    echo "Could not read a valid PixelwateDE package from GitHub Releases." >&2
     exit 1
 fi
 

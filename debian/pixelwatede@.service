@@ -9,7 +9,7 @@ Conflicts=getty@tty1.service
 Type=simple
 User=%i
 SupplementaryGroups=video input
-WorkingDirectory=%h
+WorkingDirectory=/
 Environment=HOME=%h
 Environment=PATH=/mn2/apps:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 TTYPath=/dev/tty1

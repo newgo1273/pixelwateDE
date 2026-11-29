@@ -6,13 +6,27 @@ on:
       - main
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing prerelease tag to receive rebuilt packages
+        required: true
+        default: v1.0.1
 
 permissions:
   contents: write
 
 jobs:
   debian-package:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -23,7 +37,10 @@ jobs:
           sudo apt-get install -y build-essential debhelper libcrypt-dev rustc
 
       - name: Build and test Debian package
+        env:
+          EXPECTED_ARCHITECTURE: ${{ matrix.architecture }}
         run: |
+          test "$(dpkg --print-architecture)" = "$EXPECTED_ARCHITECTURE"
           bash -n tools/pixelwate-de
           ./tools/pixelwate-de --help
           ./tools/pixelwate-de -v
@@ -34,19 +51,51 @@ jobs:
           fi
           grep -q 'sudo pixelwate-de update' <<< "$output"
           dpkg-buildpackage -us -uc -b
-          package="$(find .. -maxdepth 1 -type f -name 'pixelwatede_*_amd64.deb' -print -quit)"
+          package="$(find .. -maxdepth 1 -type f -name "pixelwatede_*_${EXPECTED_ARCHITECTURE}.deb" -print -quit)"
           test -n "$package"
           dpkg-deb --info "$package"
+          test "$(dpkg-deb -f "$package" Architecture)" = "$EXPECTED_ARCHITECTURE"
           dpkg-deb --contents "$package" | grep -q './usr/bin/pixelwate-de'
+          mkdir -p dist
+          cp "$package" dist/
 
-      - name: Publish GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Upload Debian package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixelwatede-${{ matrix.architecture }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: debian-package
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download Debian packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pixelwatede-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish packages
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          package="$(find .. -maxdepth 1 -type f -name 'pixelwatede_*_amd64.deb' -print -quit)"
-          test -n "$package"
-          gh release create "${GITHUB_REF_NAME}" \
-            "$package" \
-            --title "PixelwateDE 1.0 'Rocket'" \
-            --notes "Debian amd64 package for PixelwateDE 1.0 (code name Rocket). To check for updates after installing: sudo pixelwate-de update"
+          shopt -s nullglob
+          packages=(release-assets/*.deb)
+          test "${#packages[@]}" -eq 2
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            gh release upload "$RELEASE_TAG" "${packages[@]}" --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "PixelwateDE 1.0.1 'broker' (Pre-release)" \
+              --notes "Installable pre-release for testing, codename broker. This is not a final release. It packages the PixelwateDE 1.0 (Rocket) product." \
+              --prerelease
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              "${packages[@]}" \
+              --title "PixelwateDE ${GITHUB_REF_NAME#v}" \
+              --notes "Debian amd64 and arm64 packages for PixelwateDE. To check for updates after installing: sudo pixelwate-de update"
+          fi
