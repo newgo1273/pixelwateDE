@@ -22,7 +22,7 @@ On a Debian/Ubuntu amd64 build host with network access and several gigabytes fr
 bash install_pixelwatede.sh
 ```
 
-It shows the orange Pixelwate / gray DE ASCII branding, offers customization before downloading build dependencies, then installs the Debian packages and builds the live ISO. Customization currently covers framebuffer resolution, keyboard layout, and ISO output path. The default output is `MN2D-Debian-Live.iso`; existing files are never overwritten. This bootstrapper needs the project's source files alongside it; it does not fetch the project source or install PixelwateDE to a disk, and it does not modify boot settings.
+It shows the orange Pixelwate / gray DE ASCII branding, offers customization before downloading build dependencies, then requires two explicit confirmations (`INSTALL` and `BUILD`) before installing packages or creating the live ISO. Customization currently covers framebuffer resolution, keyboard layout, and ISO output path. The default output is `MN2D-Debian-Live.iso`; existing files are never overwritten. This bootstrapper needs the project's source files alongside it; it does not fetch the project source or install PixelwateDE to a disk, and it does not modify boot settings.
 
 For manual builds, install `build-essential rustc libcrypt-dev live-build debootstrap xorriso squashfs-tools mtools grub-pc-bin grub-efi-amd64-bin`, then run `sudo make iso`. The display mode and keyboard layout can also be set with `PIXELWATEDE_DISPLAY_MODE` and `PIXELWATEDE_KEYBOARD_LAYOUT`.
 

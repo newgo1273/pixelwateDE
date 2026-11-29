@@ -136,12 +136,20 @@ The installer will download: build-essential, rustc, libcrypt-dev,
 live-build, debootstrap, xorriso, squashfs-tools, mtools, grub-pc-bin,
 and grub-efi-amd64-bin.
 EOF
-printf '\nDownload prerequisites and build the ISO now? [y/N]: '
-read -r confirm
-case "${confirm,,}" in
-    y|yes) ;;
-    *) echo "Cancelled without downloading anything."; exit 0 ;;
-esac
+printf '\nThis makes system-level package changes; the installer will not roll them back.\n'
+printf 'Confirmation 1/2: type INSTALL to download and install the listed prerequisites: '
+read -r confirm_install
+if [[ "${confirm_install,,}" != install ]]; then
+    echo "Cancelled without downloading anything."
+    exit 0
+fi
+
+printf 'Confirmation 2/2: type BUILD to create the ISO at %s: ' "$OUTPUT_PATH"
+read -r confirm_build
+if [[ "${confirm_build,,}" != build ]]; then
+    echo "Cancelled; prerequisites were not downloaded."
+    exit 0
+fi
 
 if (( EUID == 0 )); then
     APT_GET=(apt-get)
