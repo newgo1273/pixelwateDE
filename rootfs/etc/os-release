@@ -1,0 +1,12 @@
+NAME="Monolithic2ic"
+VERSION="1.0.0 (Rocket)"
+ID=monolithic2ic
+ID_LIKE=debian
+VERSION_ID="1.0.0"
+VERSION_CODENAME=rocket
+PRETTY_NAME="Monolithic2ic 1.0.0 \"Rocket\" [MN2D-SP]"
+HOME_URL="https://monolithic2ic.org/"
+SUPPORT_URL="https://monolithic2ic.org/support"
+BUG_REPORT_URL="https://monolithic2ic.org/issues"
+SLOGAN="Pixelated Operating system"
+KERNEL_RELEASE="MN2K-1.0.0-2"

@@ -1,0 +1,15 @@
+# Exploration (Lynx) Dark Orange / White / Black Stylesheet
+normal:normal:white:black
+default:normal:white:black
+link:bold:brightyellow:black
+alink:reverse:black:yellow
+h1:bold:yellow:black
+h2:bold:brightyellow:black
+h3:bold:white:black
+em:bold:yellow:black
+strong:bold:white:black
+status:reverse:black:yellow
+menu.bg:normal:white:black
+menu.frame:bold:yellow:black
+menu.entry:normal:white:black
+menu.active:reverse:black:yellow

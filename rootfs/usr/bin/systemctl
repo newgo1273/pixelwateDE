@@ -1,0 +1,3 @@
+#!/bin/bash
+# Monolithic2ic no-op systemctl shim for .deb postinst compatibility
+exit 0

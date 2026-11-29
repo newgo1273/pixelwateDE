@@ -1,0 +1,16 @@
+Source: pixelwatede
+Section: x11
+Priority: optional
+Maintainer: PixelwateDE Maintainers <newgo1273@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), build-essential, rustc, libcrypt-dev
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: pixelwatede
+Architecture: amd64
+Depends: ${shlibs:Depends}, ${misc:Depends}, bash, libcrypt1, systemd
+X-PixelwateDE-Codename: Rocket
+Description: PixelwateDE 1.0 "Rocket" tty framebuffer desktop
+ PixelwateDE is a mouse-driven pixel desktop for Linux tty consoles. It
+ includes Pile Manager, the existing MN2 applications, and an opt-in systemd
+ service for running the desktop on tty1 without X11 or Wayland.

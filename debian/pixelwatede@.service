@@ -1,0 +1,27 @@
+[Unit]
+Description=PixelwateDE 1.0 (Rocket) tty framebuffer desktop for %i
+After=systemd-user-sessions.service systemd-udev-trigger.service
+Wants=systemd-udev-settle.service
+After=systemd-udev-settle.service
+Conflicts=getty@tty1.service
+
+[Service]
+Type=simple
+User=%i
+SupplementaryGroups=video input
+WorkingDirectory=%h
+Environment=HOME=%h
+Environment=PATH=/mn2/apps:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+ExecStart=/mn2/wmde/pixewate
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical.target

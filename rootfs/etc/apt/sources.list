@@ -1,0 +1,7 @@
+# Monolithic2ic Native Local Repository (Priority 1001)
+deb [trusted=yes] file:/var/cache/mn2-repo ./
+
+# Upstream Debian Bookworm Bootstrap Repositories
+deb http://deb.debian.org/debian bookworm main contrib non-free non-free-firmware
+deb http://deb.debian.org/debian bookworm-updates main contrib non-free non-free-firmware
+deb http://security.debian.org/debian-security bookworm-security main contrib non-free non-free-firmware

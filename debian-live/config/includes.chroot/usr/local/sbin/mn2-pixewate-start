@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+
+if [ ! -c /dev/fb0 ] || [ ! -r /dev/fb0 ] || [ ! -w /dev/fb0 ]; then
+    echo "PixelwateDE needs read/write access to the Linux framebuffer at /dev/fb0." >&2
+    echo "Use the XFCE recovery desktop from tty2 if the VM's framebuffer is unavailable." >&2
+    exit 1
+fi
+
+pointer_node=0
+if [ -c /dev/input/mice ] && [ -r /dev/input/mice ]; then
+    pointer_node=1
+else
+    for device in /dev/input/event*; do
+        if [ -c "$device" ] && [ -r "$device" ]; then
+            pointer_node=1
+            break
+        fi
+    done
+fi
+if [ "$pointer_node" -eq 0 ]; then
+    echo "No readable mouse input node found; the graphical XFCE fallback will be tried." >&2
+fi
+
+if /mn2/apps/mn2-session mn2 P; then
+    exit 0
+else
+    status=$?
+fi
+
+echo "PixelwateDE could not start; falling back to the XFCE graphical desktop." >&2
+if command -v startx >/dev/null 2>&1; then
+    exec startx /usr/bin/startxfce4 -- -config /etc/X11/xorg.conf
+fi
+echo "XFCE fallback unavailable: startx is not installed." >&2
+exit "$status"

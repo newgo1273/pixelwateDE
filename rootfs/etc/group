@@ -1,0 +1,10 @@
+root:x:0:
+daemon:x:1:
+adm:x:4:
+tty:x:5:
+disk:x:6:
+sudo:x:27:mn2
+video:x:44:mn2
+input:x:104:mn2
+nogroup:x:65534:
+mn2:x:1000:

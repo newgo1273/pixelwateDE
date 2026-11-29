@@ -1,0 +1,58 @@
+# PixelwateDE 1.0 "Rocket"
+
+PixelwateDE is the tty-first framebuffer desktop from the Monolithic2ic project.
+
+- **Base:** Debian 13 (Trixie) Live, amd64, with Debian's Linux kernel, systemd and udev.
+- **Default desktop:** PixelwateDE, a Rust, CPU-rendered pixel desktop that starts directly on Linux tty1 without X11 or Wayland. Its Start menu, taskbar, draggable/minimizable windows, four workspaces, custom cursor, and bundled logo follow the orange-and-dark PixelwateDE design.
+- **Built-in file manager:** Pile Manager opens from the desktop, Pixel Menu, or Welcome Guide. Browse Home, system, mount, media, and MN2 locations; open folders and read-only previews of small text files.
+- **Welcome Guide:** Opens on the desktop at startup and introduces PixelwateDE, Pile Manager, and the workspace and keyboard shortcuts.
+- **Appearance:** Choose a desktop background, accent color and 16x16/32x32/48x48 pointer size. Preferences are saved in `~/.config/mn2/pixewate.conf` and restored when PixelwateDE starts.
+- **Pointer path:** The HAL prefers Linux evdev pointer devices, including absolute USB Tablet coordinates and relative PS/2/USB mouse motion, and falls back to `/dev/input/mice`. The image loads the HID, PS/2 and `mousedev` modules and grants the `mn2` user `input` access.
+- **Display:** The existing framebuffer HAL requests the configured `800x640x32` mode when supported; the detected resolution is used for desktop layout.
+- **App launching:** Click a desktop icon or Pixel Menu item to run the existing MN2 app. Since these apps draw directly to `/dev/fb0`, PixelwateDE yields the framebuffer while an app is running and redraws the desktop when it exits.
+- **Graphical session:** systemd boots to the graphical target and starts PixelwateDE on tty1. If the framebuffer or pointer is unavailable, the launcher attempts the installed XFCE/Xorg recovery desktop on tty1.
+- **Implementation:** The WMDE is Rust with no third-party Rust crates. It uses the existing C framebuffer/input HAL and statically links that HAL into the standalone desktop executable.
+- **Licenses:** `GPL-2.0-only` (`kernel/`) | `MIT` (`wmde/`, `apps/`, `tools/`)
+
+## Build the Debian/PixelwateDE ISO
+
+On a Debian/Ubuntu amd64 build host with network access and several gigabytes free, run this bootstrapper from the complete PixelwateDE source tree:
+
+```bash
+bash install_pixelwatede.sh
+```
+
+It shows the orange Pixelwate / gray DE ASCII branding, offers customization before downloading build dependencies, then installs the Debian packages and builds the live ISO. Customization currently covers framebuffer resolution, keyboard layout, and ISO output path. The default output is `MN2D-Debian-Live.iso`; existing files are never overwritten. This bootstrapper needs the project's source files alongside it; it does not fetch the project source or install PixelwateDE to a disk, and it does not modify boot settings.
+
+For manual builds, install `build-essential rustc libcrypt-dev live-build debootstrap xorriso squashfs-tools mtools grub-pc-bin grub-efi-amd64-bin`, then run `sudo make iso`. The display mode and keyboard layout can also be set with `PIXELWATEDE_DISPLAY_MODE` and `PIXELWATEDE_KEYBOARD_LAYOUT`.
+
+This is the only supported ISO build. `make legacy-iso` and direct `build_mn2.sh` invocation now stop with the replacement command because the retired `MN2D-SP` path boots the obsolete keyboard-oriented session. Existing ISO files are never removed or overwritten.
+
+## Test and capture the desktop in a VM
+
+The ISO is a live image; no bare-metal installation is needed for the first check. In VirtualBox, create a Linux 64-bit VM with 1–2 GiB RAM, attach `MN2D-Debian-Live.iso` as its optical disk, use the VMSVGA graphics controller with 3D acceleration disabled, and choose USB Tablet as its pointing device. Boot the VM and wait for PixelwateDE to appear on tty1. Open Pile Manager from its desktop icon or Pixel Menu to capture both the desktop and file-manager states. Use **Machine → Take Screenshot** in VirtualBox to save the screenshots for the user guide.
+
+## Install PixelwateDE with apt
+
+The amd64 Debian package is published as a GitHub Release asset. Download it, then use apt to install it and its Debian dependencies:
+
+```bash
+wget https://github.com/newgo1273/pixelwateDE/releases/latest/download/pixelwatede_1.0-1_amd64.deb
+sudo apt install ./pixelwatede_1.0-1_amd64.deb
+```
+
+The package installs PixelwateDE 1.0 ("Rocket"), Pile Manager, the existing MN2 apps, and the tty1 systemd service. It does not enable or start the desktop automatically. To launch it, switch to another tty (for example `Ctrl+Alt+F2`) and run:
+
+```bash
+sudo systemctl enable --now "pixelwatede@$(id -un).service"
+```
+
+The service runs as the named existing user, takes over tty1, and receives the `video` and `input` supplementary groups. The host must provide a working `/dev/fb0` framebuffer and a readable pointer device. Stop the service from another tty with `sudo systemctl disable --now "pixelwatede@$(id -un).service"`.
+
+The existing XFCE recovery route is available on tty2 with `Ctrl+Alt+F2`; log in as `mn2` with password `live`, then run:
+
+```bash
+sudo systemctl stop mn2-pixewate
+startx
+```
+

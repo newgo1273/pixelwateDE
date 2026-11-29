@@ -1,0 +1,54 @@
+#!/usr/bin/make -f
+
+RUSTC ?= rustc
+
+%:
+	dh $@
+
+override_dh_auto_clean:
+	rm -rf build
+
+override_dh_auto_build:
+	set -eu; \
+	mkdir -p build/apps; \
+	CFLAGS="-std=c99 -O2 -Wall -Wextra -Ikernel/hal"; \
+	$(CC) $$CFLAGS -c kernel/hal/hal_fb0.c -o build/hal_fb0.o; \
+	$(CC) $$CFLAGS -c kernel/hal/hal_ps2.c -o build/hal_ps2.o; \
+	$(CC) $$CFLAGS -c kernel/hal/hal_cursor.c -o build/hal_cursor.o; \
+	$(AR) rcs build/libmn2hal.a build/hal_fb0.o build/hal_ps2.o build/hal_cursor.o; \
+	$(RUSTC) --edition=2021 -C opt-level=s -C panic=abort wmde/pixewate/pixewate.rs \
+		-L native=build -l static=mn2hal -o build/pixewate; \
+	for app in mn2-phi mn2-files mn2-term preep-task mn2-top mn2-sysmon mn2-eth \
+		mn2-wifi mn2-disk mn2-pkgui mn2-settings mn2-paint mn2-login mn2-lock; do \
+		extra_libs=; \
+		case "$$app" in \
+			mn2-login|mn2-lock) extra_libs=-lcrypt ;; \
+			mn2-term) extra_libs=-lutil ;; \
+		esac; \
+		$(CC) $$CFLAGS "apps/$$app.c" build/libmn2hal.a $$extra_libs \
+			-o "build/apps/$$app"; \
+	done
+
+override_dh_auto_test:
+	mkdir -p build
+	$(RUSTC) --edition=2021 --test wmde/pixewate/model.rs -o build/pixewate-model-tests
+	./build/pixewate-model-tests
+
+override_dh_auto_install:
+	set -eu; \
+	pkg=debian/pixelwatede; \
+	install -D -m 0755 build/pixewate "$$pkg/mn2/wmde/pixewate"; \
+	install -d "$$pkg/usr/bin"; \
+	ln -s ../../mn2/wmde/pixewate "$$pkg/usr/bin/pixelwatede"; \
+	install -d "$$pkg/mn2/apps" "$$pkg/mn2/config"; \
+	for app in build/apps/*; do install -m 0755 "$$app" "$$pkg/mn2/apps/$${app##*/}"; done; \
+	for script in mn2-oobe mn2-session mn2-logout mn2-switch-de mn2-res; do \
+		install -m 0755 "apps/$$script.sh" "$$pkg/mn2/apps/$$script"; \
+	done; \
+	install -m 0755 apps/exploration.sh "$$pkg/mn2/apps/exploration"; \
+	install -m 0755 apps/expidition.sh "$$pkg/mn2/apps/expidition"; \
+	cp -a rootfs/mn2/config/. "$$pkg/mn2/config/"; \
+	printf '%s\n' 'PixelwateDE 1.0 Rocket' > "$$pkg/mn2/config/build-id"
+
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start

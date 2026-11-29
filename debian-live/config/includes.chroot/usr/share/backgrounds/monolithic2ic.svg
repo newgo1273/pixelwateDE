@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#202020"/>
+      <stop offset="1" stop-color="#090909"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff6a00"/>
+      <stop offset="1" stop-color="#ff9e44"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#background)"/>
+  <path d="M0 810 1920 250v210L0 1020z" fill="#ff6a00" opacity=".12"/>
+  <circle cx="1510" cy="320" r="220" fill="none" stroke="url(#accent)" stroke-width="3" opacity=".55"/>
+  <circle cx="1510" cy="320" r="176" fill="none" stroke="#ff6a00" stroke-width="1" opacity=".35"/>
+  <path d="M1300 320h420M1510 110v420" stroke="#ff6a00" stroke-width="1" opacity=".28"/>
+  <text x="150" y="790" fill="#ff6a00" font-family="sans-serif" font-size="26" letter-spacing="9">OSOS - DEBIAN LIVE</text>
+  <text x="145" y="885" fill="#f3f3f3" font-family="sans-serif" font-size="88" font-weight="700" letter-spacing="2">MONOLITHIC2IC</text>
+  <text x="150" y="940" fill="#a5a5a5" font-family="sans-serif" font-size="25" letter-spacing="5">PIXELATED OPERATING SYSTEM</text>
+</svg>

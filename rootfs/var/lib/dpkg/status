@@ -1,0 +1,13 @@
+Package: mn2-sys-compat
+Status: install ok installed
+Priority: required
+Section: admin
+Installed-Size: 4
+Maintainer: Monolithic2ic Core Team <core@monolithic2ic.org>
+Architecture: all
+Version: 99:1.0-mn2
+Provides: init, init-system-helpers, systemd, systemd-sysv, udev, dbus, dbus-user-session, logind, default-logind, linux-image-generic, x-window-manager, x-terminal-emulator, www-browser
+Description: Monolithic2ic virtual system compatibility shim
+ Satisfies upstream Debian APT dependencies for init/systemd/udev/dbus/logind
+ without installing bloated daemons on the 1024 MB single-core target.
+

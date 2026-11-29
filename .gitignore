@@ -1,0 +1,7 @@
+*.buildinfo
+*.changes
+*.deb
+*.dsc
+*.iso
+debian/files
+debian/pixelwatede/

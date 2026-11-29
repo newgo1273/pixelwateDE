@@ -1,0 +1,35 @@
+name: Build Debian package
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  debian-package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install package build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential debhelper libcrypt-dev rustc
+
+      - name: Build and test Debian package
+        run: |
+          dpkg-buildpackage -us -uc -b
+          dpkg-deb --info ../pixelwatede_1.0-1_amd64.deb
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            ../pixelwatede_1.0-1_amd64.deb \
+            --title "PixelwateDE 1.0 'Rocket'" \
+            --notes "Debian amd64 package for PixelwateDE 1.0 (code name Rocket). Install with: sudo apt install ./pixelwatede_1.0-1_amd64.deb"

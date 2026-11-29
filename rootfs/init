@@ -1,0 +1,53 @@
+#!/bin/bash
+# Monolithic2ic PID 1 Init — 100% Bash, Zero systemd/dbus overhead
+export PATH="/mn2/apps:/mn2/wmde:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# 1. Mount core virtual filesystems
+mount -t proc proc /proc 2>/dev/null || true
+mount -t sysfs sysfs /sys 2>/dev/null || true
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mkdir -p /dev/pts /run /tmp
+mount -t devpts devpts /dev/pts 2>/dev/null || true
+mount -t tmpfs -o nosuid,noexec,size=64m tmpfs /run 2>/dev/null || true
+mount -t tmpfs -o nosuid,nodev,size=128m tmpfs /tmp 2>/dev/null || true
+
+# 2. Apply sysctl tuning & hostname
+sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
+hostname -F /etc/hostname 2>/dev/null || true
+
+# 3. Initialize 512 MB compressed zram swap for 1024 MB RAM envelope
+ZRAM_MB=512
+[ -f /mn2/config/session.conf ] && . /mn2/config/session.conf
+ZRAM_SIZE_MB="${ZRAM_SIZE_MB:-$ZRAM_MB}"
+if [ -b /dev/zram0 ] || modprobe zram num_devices=1 2>/dev/null; then
+    if [ -f /sys/block/zram0/disksize ]; then
+        echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+        echo "$((ZRAM_SIZE_MB * 1024 * 1024))" > /sys/block/zram0/disksize 2>/dev/null || true
+        mkswap /dev/zram0 >/dev/null 2>&1 || true
+        swapon -p 100 /dev/zram0 2>/dev/null || true
+    fi
+fi
+
+# 4. Configure default framebuffer resolution (800x640x32)
+DISPLAY_MODE="800x640"
+[ -f /mn2/config/display.conf ] && . /mn2/config/display.conf
+if command -v fbset >/dev/null 2>&1 && [ -e /dev/fb0 ]; then
+    W="${DISPLAY_MODE%x*}"
+    H="${DISPLAY_MODE#*x}"
+    fbset -xres "$W" -yres "$H" -depth 32 2>/dev/null || true
+fi
+
+# 5. First-boot OOBE wizard
+if [ ! -f /mn2/config/oobe.done ]; then
+    /mn2/apps/mn2-oobe
+fi
+
+# 6. Launch login greeter loop
+while true; do
+    if grep -q "mn2.mode=tui" /proc/cmdline 2>/dev/null; then
+        /mn2/apps/mn2-login --tui
+    else
+        /mn2/apps/mn2-login
+    fi
+    sleep 1
+done

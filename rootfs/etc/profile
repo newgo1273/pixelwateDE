@@ -1,0 +1,7 @@
+export PATH="/mn2/apps:/mn2/wmde:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export MN2_VERSION="1.0.0"
+export MN2_CODENAME="rocket"
+export MN2_BUILD_ID="$(cat /mn2/config/build-id 2>/dev/null || echo MN2D-SP)"
+if [ -f /etc/bash.bashrc ]; then
+    . /etc/bash.bashrc
+fi

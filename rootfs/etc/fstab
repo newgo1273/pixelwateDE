@@ -1,0 +1,7 @@
+# /etc/fstab: Monolithic2ic static file system information
+proc            /proc           proc    defaults        0       0
+sysfs           /sys            sysfs   defaults        0       0
+devtmpfs        /dev            devtmpfs mode=0755      0       0
+tmpfs           /run            tmpfs   defaults,noexec,nosuid,size=64m 0 0
+tmpfs           /tmp            tmpfs   defaults,nosuid,nodev,size=128m 0 0
+/dev/zram0      none            swap    sw,pri=100      0       0
