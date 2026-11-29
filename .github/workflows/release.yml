@@ -71,6 +71,9 @@ jobs:
     needs: debian-package
     runs-on: ubuntu-24.04
     steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
       - name: Download Debian packages
         uses: actions/download-artifact@v4
         with:
