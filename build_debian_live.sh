@@ -85,7 +85,7 @@ CFLAGS=(-std=c99 -O2 -Wall -Wextra -I"${PROJECT_DIR}/kernel/hal")
 "${BUILD_DIR}/pixewate-model-tests"
 "$RUSTC" --edition=2021 -C opt-level=s -C panic=abort \
     "${PROJECT_DIR}/wmde/pixewate/pixewate.rs" \
-    -L "native=${BUILD_DIR}" -l static=mn2hal \
+    -L "native=${BUILD_DIR}" -l static=mn2hal -l util \
     -o "${MN2_STAGE}/wmde/pixewate"
 
 apps=(
@@ -93,9 +93,9 @@ apps=(
     mn2-wifi mn2-disk mn2-pkgui mn2-settings mn2-paint mn2-login mn2-lock
 )
 for app in "${apps[@]}"; do
-    extra_libs=()
+    extra_libs=(-lutil)
     case "$app" in
-        mn2-login|mn2-lock) extra_libs=(-lcrypt) ;;
+        mn2-login|mn2-lock) extra_libs=(-lcrypt -lutil) ;;
         mn2-term) extra_libs=(-lutil) ;;
     esac
     "$CC" "${CFLAGS[@]}" "${PROJECT_DIR}/apps/${app}.c" \

@@ -210,7 +210,7 @@ int hal_fb_init(mn2_fb_t *fb, const char *fb_dev) {
     const char *dev = fb_dev ? fb_dev : "/dev/fb0";
 
 #ifdef __linux__
-    fb->fb_fd = open(dev, O_RDWR);
+    fb->fb_fd = open(dev, O_RDWR | O_CLOEXEC);
     if (fb->fb_fd >= 0) {
         struct fb_var_screeninfo vinfo;
         struct fb_fix_screeninfo finfo;

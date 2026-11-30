@@ -15,10 +15,10 @@ hal_fb0.so: hal/hal_fb0.c hal/hal.h hal/font8x16.h
 	$(CC) $(CFLAGS) -fPIC -shared $< -o $@
 
 hal_ps2.so: hal/hal_ps2.c hal/hal.h
-	$(CC) $(CFLAGS) -fPIC -shared $< -o $@
+	$(CC) $(CFLAGS) -fPIC -shared $< -lutil -o $@
 
 mltk-kernel: mltk/mltk_kernel.c libmn2hal.a
-	$(CC) $(CFLAGS) $(LDFLAGS) mltk/mltk_kernel.c libmn2hal.a -o $@
+	$(CC) $(CFLAGS) $(LDFLAGS) mltk/mltk_kernel.c libmn2hal.a -lutil -o $@
 
 %.o: %.c hal/hal.h
 	$(CC) $(CFLAGS) -c $< -o $@

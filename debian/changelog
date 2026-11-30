@@ -1,3 +1,10 @@
+pixelwatede (1.0-5) unstable; urgency=medium
+
+  * Take graphics-mode ownership of the active tty and restore it on exit.
+  * Embed Terminal and Phi Editor as native desktop windows.
+
+ -- PixelwateDE Maintainers <newgo1273@users.noreply.github.com>  Mon, 30 Nov 2026 19:56:09 +0700
+
 pixelwatede (1.0-4) unstable; urgency=medium
 
   * Select the newest matching Debian package from release assets.

@@ -2,6 +2,7 @@
 /*
  * Monolithic2ic Linux evdev/mousedev pointer + raw tty keyboard input
  */
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "hal.h"
 
@@ -9,15 +10,20 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <linux/kd.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <termios.h>
+#include <pty.h>
 #include <unistd.h>
 
 #define MAX_POINTER_DEVICES 16
+#define MAX_PTY_CHILDREN 16
 #define BIT_WORD_SIZE (sizeof(unsigned long) * 8U)
 #define BIT_WORDS(max_bit) (((max_bit) / BIT_WORD_SIZE) + 1U)
 
@@ -38,6 +44,9 @@ static int g_pointer_count = 0;
 static int g_mouse_fd = -1;
 static int g_kbd_fd   = -1;
 static int g_kbd_flags = -1;
+static int g_console_fd = -1;
+static int g_console_mode = KD_TEXT;
+static pid_t g_pty_children[MAX_PTY_CHILDREN];
 static struct termios g_saved_termios;
 static int g_termios_saved = 0;
 static int g_max_w    = 800;
@@ -47,6 +56,198 @@ static int g_cur_y    = 320;
 static uint8_t g_prev_btn = 0;
 static uint8_t g_mouse_packet[3];
 static size_t g_mouse_bytes = 0;
+
+static void restore_console_mode(void) {
+    if (g_console_fd < 0) return;
+    (void)ioctl(g_console_fd, KDSETMODE, g_console_mode);
+    close(g_console_fd);
+    g_console_fd = -1;
+}
+
+static int register_pty_child(pid_t pid) {
+    for (size_t i = 0; i < MAX_PTY_CHILDREN; i++) {
+        if (g_pty_children[i] == 0) {
+            g_pty_children[i] = pid;
+            return 0;
+        }
+    }
+    errno = EAGAIN;
+    return -1;
+}
+
+static void unregister_pty_child(pid_t pid) {
+    for (size_t i = 0; i < MAX_PTY_CHILDREN; i++) {
+        if (g_pty_children[i] == pid) {
+            g_pty_children[i] = 0;
+            return;
+        }
+    }
+}
+
+static void terminate_pty_children(void) {
+    for (size_t i = 0; i < MAX_PTY_CHILDREN; i++) {
+        pid_t pid = g_pty_children[i];
+        if (pid <= 0) continue;
+        (void)kill(-pid, SIGHUP);
+        (void)kill(-pid, SIGTERM);
+        (void)kill(-pid, SIGKILL);
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+        g_pty_children[i] = 0;
+    }
+}
+
+static void console_termination_handler(int signal_number) {
+    terminate_pty_children();
+    if (g_termios_saved) {
+        (void)tcsetattr(g_kbd_fd, TCSAFLUSH, &g_saved_termios);
+        g_termios_saved = 0;
+    }
+    if (g_kbd_flags >= 0) {
+        (void)fcntl(g_kbd_fd, F_SETFL, g_kbd_flags);
+        g_kbd_flags = -1;
+    }
+    restore_console_mode();
+    _exit(128 + signal_number);
+}
+
+int hal_console_acquire(void) {
+    if (g_console_fd >= 0) return 0;
+    int tty_fd = open("/dev/tty", O_RDWR | O_CLOEXEC);
+    if (tty_fd < 0) return -1;
+
+    int previous_mode = KD_TEXT;
+    if (ioctl(tty_fd, KDGETMODE, &previous_mode) != 0 ||
+        ioctl(tty_fd, KDSETMODE, KD_GRAPHICS) != 0) {
+        int saved_errno = errno;
+        close(tty_fd);
+        errno = saved_errno;
+        return -1;
+    }
+
+    g_console_fd = tty_fd;
+    g_console_mode = previous_mode;
+    if (atexit(restore_console_mode) != 0) {
+        restore_console_mode();
+        errno = ENOMEM;
+        return -1;
+    }
+    if (atexit(terminate_pty_children) != 0) {
+        restore_console_mode();
+        errno = ENOMEM;
+        return -1;
+    }
+
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = console_termination_handler;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGTERM, &action, NULL) != 0 ||
+        sigaction(SIGINT, &action, NULL) != 0) {
+        int saved_errno = errno;
+        restore_console_mode();
+        errno = saved_errno;
+        return -1;
+    }
+    return 0;
+}
+
+void hal_console_release(void) {
+    restore_console_mode();
+}
+
+int hal_pty_spawn(int *master_fd, int *child_pid, const char *working_directory,
+                  int columns, int rows) {
+    if (!master_fd || !child_pid) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    struct winsize size = { 0 };
+    size.ws_col = (unsigned short)(columns > 0 && columns <= 65535 ? columns : 80);
+    size.ws_row = (unsigned short)(rows > 0 && rows <= 65535 ? rows : 24);
+    int pty_fd = -1;
+    pid_t pid = forkpty(&pty_fd, NULL, NULL, &size);
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        if (working_directory && chdir(working_directory) != 0) _exit(126);
+        (void)setenv("TERM", "xterm-256color", 1);
+        execl("/bin/bash", "bash", "--login", "-i", (char *)NULL);
+        execl("/bin/sh", "sh", "-i", (char *)NULL);
+        _exit(127);
+    }
+
+    int flags = fcntl(pty_fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(pty_fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        int saved_errno = errno;
+        close(pty_fd);
+        (void)kill(-pid, SIGHUP);
+        (void)waitpid(pid, NULL, 0);
+        errno = saved_errno;
+        return -1;
+    }
+    if (register_pty_child(pid) != 0) {
+        int saved_errno = errno;
+        close(pty_fd);
+        (void)kill(-pid, SIGHUP);
+        (void)kill(-pid, SIGTERM);
+        (void)kill(-pid, SIGKILL);
+        (void)waitpid(pid, NULL, 0);
+        errno = saved_errno;
+        return -1;
+    }
+    *master_fd = pty_fd;
+    *child_pid = (int)pid;
+    return 0;
+}
+
+int hal_pty_read(int master_fd, char *buffer, int capacity) {
+    if (master_fd < 0 || !buffer || capacity <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    ssize_t count;
+    do {
+        count = read(master_fd, buffer, (size_t)capacity);
+    } while (count < 0 && errno == EINTR);
+    if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+    if (count < 0 && errno == EIO) return -2;
+    if (count == 0) return -2;
+    return (int)count;
+}
+
+int hal_pty_write(int master_fd, const char *buffer, int length) {
+    if (master_fd < 0 || !buffer || length <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    ssize_t count;
+    do {
+        count = write(master_fd, buffer, (size_t)length);
+    } while (count < 0 && errno == EINTR);
+    if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+    return (int)count;
+}
+
+void hal_pty_close(int master_fd, int child_pid) {
+    if (master_fd >= 0) close(master_fd);
+    if (child_pid <= 0) return;
+    (void)kill(-child_pid, SIGHUP);
+    int status;
+    pid_t result;
+    do {
+        result = waitpid((pid_t)child_pid, &status, WNOHANG);
+    } while (result < 0 && errno == EINTR);
+    if (result == 0) {
+        (void)kill(-child_pid, SIGTERM);
+        (void)kill(-child_pid, SIGKILL);
+        while (waitpid((pid_t)child_pid, &status, 0) < 0 && errno == EINTR) {}
+    } else if (result < 0 && errno != ECHILD) {
+        (void)kill(-child_pid, SIGTERM);
+        (void)kill(-child_pid, SIGKILL);
+        while (waitpid((pid_t)child_pid, &status, 0) < 0 && errno == EINTR) {}
+    }
+    unregister_pty_child((pid_t)child_pid);
+}
 
 static bool bit_is_set(const unsigned long *bits, unsigned int bit) {
     return (bits[bit / BIT_WORD_SIZE] & (1UL << (bit % BIT_WORD_SIZE))) != 0;
@@ -121,7 +322,7 @@ static void open_evdev_pointer_devices(void) {
         char path[256];
         int length = snprintf(path, sizeof(path), "/dev/input/%s", entry->d_name);
         if (length < 0 || (size_t)length >= sizeof(path)) continue;
-        int fd = open(path, O_RDONLY | O_NONBLOCK);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) continue;
 
         mn2_pointer_device_t device;
@@ -247,7 +448,7 @@ int hal_input_init(int screen_w, int screen_h) {
 
     open_evdev_pointer_devices();
     if (g_pointer_count == 0) {
-        g_mouse_fd = open("/dev/input/mice", O_RDONLY | O_NONBLOCK);
+        g_mouse_fd = open("/dev/input/mice", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     } else {
         g_mouse_fd = -1;
     }
@@ -258,7 +459,8 @@ int hal_input_init(int screen_w, int screen_h) {
     if (tcgetattr(g_kbd_fd, &g_saved_termios) == 0) {
         struct termios input_mode = g_saved_termios;
         input_mode.c_iflag &= (tcflag_t)~IXON;
-        input_mode.c_lflag &= (tcflag_t)~(ICANON | ECHO | ECHOE | ECHOK);
+        input_mode.c_lflag &=
+            (tcflag_t)~(ICANON | ECHO | ECHOE | ECHOK | ISIG | IEXTEN);
         input_mode.c_cc[VMIN] = 1;
         input_mode.c_cc[VTIME] = 0;
         if (tcsetattr(g_kbd_fd, TCSAFLUSH, &input_mode) == 0) {

@@ -29,9 +29,66 @@ pub fn child_path(current: &Path, name: &str) -> Option<PathBuf> {
     }
 }
 
+fn char_boundary_at_or_before(text: &str, position: usize) -> usize {
+    let position = position.min(text.len());
+    text.char_indices()
+        .map(|(index, _)| index)
+        .take_while(|index| *index <= position)
+        .last()
+        .unwrap_or(0)
+}
+
+pub fn insert_editor_char(lines: &mut Vec<String>, row: usize, column: usize, ch: char) -> usize {
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    let row = row.min(lines.len() - 1);
+    let line = &mut lines[row];
+    let column = char_boundary_at_or_before(line, column);
+    line.insert(column, ch);
+    column + ch.len_utf8()
+}
+
+pub fn split_editor_line(lines: &mut Vec<String>, row: usize, column: usize) -> (usize, usize) {
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    let row = row.min(lines.len() - 1);
+    let column = char_boundary_at_or_before(&lines[row], column);
+    let remainder = lines[row].split_off(column);
+    lines.insert(row + 1, remainder);
+    (row + 1, 0)
+}
+
+pub fn backspace_editor(lines: &mut Vec<String>, row: usize, column: usize) -> (usize, usize) {
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    let row = row.min(lines.len() - 1);
+    let column = char_boundary_at_or_before(&lines[row], column);
+    if column > 0 {
+        let previous = lines[row][..column]
+            .char_indices()
+            .last()
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+        lines[row].replace_range(previous..column, "");
+        (row, previous)
+    } else if row > 0 {
+        let previous_column = lines[row - 1].len();
+        let current = lines.remove(row);
+        lines[row - 1].push_str(&current);
+        (row - 1, previous_column)
+    } else {
+        (row, column)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{child_path, clamp_window_position};
+    use super::{
+        backspace_editor, child_path, clamp_window_position, insert_editor_char, split_editor_line,
+    };
     use std::path::Path;
 
     #[test]
@@ -58,5 +115,21 @@ mod tests {
         );
         assert_eq!(child_path(Path::new("/home/mn2"), "../../etc"), None);
         assert_eq!(child_path(Path::new("/home/mn2"), "/etc"), None);
+    }
+
+    #[test]
+    fn editor_edits_split_and_join_lines_at_utf8_boundaries() {
+        let mut lines = vec![String::from("caf\u{e9}")];
+        let column = insert_editor_char(&mut lines, 0, 3, '!');
+        assert_eq!(lines[0], "caf!\u{e9}");
+        assert_eq!(column, 4);
+
+        let (row, column) = split_editor_line(&mut lines, 0, 3);
+        assert_eq!(lines, vec![String::from("caf"), String::from("!\u{e9}")]);
+        assert_eq!((row, column), (1, 0));
+
+        let (row, column) = backspace_editor(&mut lines, 1, 0);
+        assert_eq!(lines, vec![String::from("caf!\u{e9}")]);
+        assert_eq!((row, column), (0, 3));
     }
 }

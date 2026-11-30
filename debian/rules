@@ -17,12 +17,12 @@ override_dh_auto_build:
 	$(CC) $$CFLAGS -c kernel/hal/hal_cursor.c -o build/hal_cursor.o; \
 	$(AR) rcs build/libmn2hal.a build/hal_fb0.o build/hal_ps2.o build/hal_cursor.o; \
 	$(RUSTC) --edition=2021 -C opt-level=s -C panic=abort wmde/pixewate/pixewate.rs \
-		-L native=build -l static=mn2hal -o build/pixewate; \
+		-L native=build -l static=mn2hal -l util -o build/pixewate; \
 	for app in mn2-phi mn2-files mn2-term preep-task mn2-top mn2-sysmon mn2-eth \
 		mn2-wifi mn2-disk mn2-pkgui mn2-settings mn2-paint mn2-login mn2-lock; do \
-		extra_libs=; \
+		extra_libs=-lutil; \
 		case "$$app" in \
-			mn2-login|mn2-lock) extra_libs=-lcrypt ;; \
+			mn2-login|mn2-lock) extra_libs="-lcrypt -lutil" ;; \
 			mn2-term) extra_libs=-lutil ;; \
 		esac; \
 		$(CC) $$CFLAGS "apps/$$app.c" build/libmn2hal.a $$extra_libs \

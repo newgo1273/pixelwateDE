@@ -121,6 +121,13 @@ void hal_draw_char8x16(mn2_fb_t *fb, int x, int y, char c, uint32_t fg, uint32_t
 void hal_draw_text(mn2_fb_t *fb, int x, int y, const char *s, uint32_t fg, uint32_t bg, bool opaque);
 
 /* Event-driven poll() Input Subsystem */
+int  hal_console_acquire(void);
+void hal_console_release(void);
+int  hal_pty_spawn(int *master_fd, int *child_pid, const char *working_directory,
+                   int columns, int rows);
+int  hal_pty_read(int master_fd, char *buffer, int capacity);
+int  hal_pty_write(int master_fd, const char *buffer, int length);
+void hal_pty_close(int master_fd, int child_pid);
 int  hal_input_init(int screen_w, int screen_h);
 void hal_input_shutdown(void);
 int  hal_input_poll(mn2_input_event_t *ev, int timeout_ms);

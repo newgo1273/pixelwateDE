@@ -10,7 +10,9 @@ PixelwateDE is the tty-first framebuffer desktop from the Monolithic2ic project.
 - **Appearance:** Choose a desktop background, accent color and 16x16/32x32/48x48 pointer size. Preferences are saved in `~/.config/mn2/pixewate.conf` and restored when PixelwateDE starts.
 - **Pointer path:** The HAL prefers Linux evdev pointer devices, including absolute USB Tablet coordinates and relative PS/2/USB mouse motion, and falls back to `/dev/input/mice`. The image loads the HID, PS/2 and `mousedev` modules and grants the `mn2` user `input` access.
 - **Display:** The existing framebuffer HAL requests the configured `800x640x32` mode when supported; the detected resolution is used for desktop layout.
-- **App launching:** Click a desktop icon or Pixel Menu item to run the existing MN2 app. Since these apps draw directly to `/dev/fb0`, PixelwateDE yields the framebuffer while an app is running and redraws the desktop when it exits.
+- **Embedded apps:** Terminal and Phi Editor open as managed PixelwateDE windows and stay within the desktop. Terminal runs an interactive Bash shell in a pseudo-terminal inside its window; Phi edits and saves `~/untitled.c` with Ctrl+S. Pile Manager is also a native desktop window.
+- **Other app launching:** Other existing MN2 apps still run as foreground framebuffer applications; PixelwateDE redraws its desktop when they exit.
+- **TTY ownership:** PixelwateDE switches the active Linux VT into graphics mode while running, hides the kernel text cursor, and restores the original console mode and terminal input settings on exit.
 - **Graphical session:** systemd boots to the graphical target and starts PixelwateDE on tty1. If the framebuffer or pointer is unavailable, the launcher attempts the installed XFCE/Xorg recovery desktop on tty1.
 - **Implementation:** The WMDE is Rust with no third-party Rust crates. It uses the existing C framebuffer/input HAL and statically links that HAL into the standalone desktop executable.
 - **Licenses:** `GPL-2.0-only` (`kernel/`) | `MIT` (`wmde/`, `apps/`, `tools/`)
@@ -39,9 +41,9 @@ The `v1.0.1` broker prerelease provides Debian packages for amd64 and 64-bit ARM
 
 ```bash
 # PC/amd64:
-wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-4_amd64.deb
+wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-5_amd64.deb
 # Raspberry Pi/arm64:
-wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-4_arm64.deb
+wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-5_arm64.deb
 sudo apt install ./pixelwatede.deb
 ```
 

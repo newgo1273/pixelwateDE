@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, CString};
 use std::fs;
 use std::io::Read;
@@ -101,6 +102,18 @@ const EV_KEY_DOWN: c_int = 4;
 extern "C" {
     fn hal_theme_load(theme: *mut Theme, path: *const c_char);
     fn hal_appearance_load(appearance: *mut Appearance);
+    fn hal_console_acquire() -> c_int;
+    fn hal_console_release();
+    fn hal_pty_spawn(
+        master_fd: *mut c_int,
+        child_pid: *mut c_int,
+        working_directory: *const c_char,
+        columns: c_int,
+        rows: c_int,
+    ) -> c_int;
+    fn hal_pty_read(master_fd: c_int, buffer: *mut c_char, capacity: c_int) -> c_int;
+    fn hal_pty_write(master_fd: c_int, buffer: *const c_char, length: c_int) -> c_int;
+    fn hal_pty_close(master_fd: c_int, child_pid: c_int);
     fn hal_fb_init(fb: *mut Framebuffer, device: *const c_char) -> c_int;
     fn hal_fb_shutdown(fb: *mut Framebuffer);
     fn hal_fb_flush_dirty(fb: *mut Framebuffer);
@@ -142,6 +155,8 @@ extern "C" {
 enum Action {
     Welcome,
     PileManager,
+    Terminal,
+    PhiEditor,
     External(&'static str, &'static [&'static str]),
 }
 
@@ -166,12 +181,12 @@ const MENU_ITEMS: &[MenuItem] = &[
     MenuItem {
         label: "Terminal",
         glyph: "TERM",
-        action: Action::External("/mn2/apps/mn2-term", &[]),
+        action: Action::Terminal,
     },
     MenuItem {
         label: "Phi Editor",
         glyph: "EDIT",
-        action: Action::External("/mn2/apps/mn2-phi", &[]),
+        action: Action::PhiEditor,
     },
     MenuItem {
         label: "PREEP Task",
@@ -229,9 +244,306 @@ struct PileState {
     status: String,
 }
 
+struct TerminalState {
+    master_fd: c_int,
+    child_pid: c_int,
+    output: Vec<String>,
+    cursor_column: usize,
+    escape_state: u8,
+    escape_sequence: Vec<u8>,
+    pending_input: VecDeque<u8>,
+}
+
+impl TerminalState {
+    fn new(columns: i32, rows: i32) -> Self {
+        let cwd = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let cwd_text = cwd.to_string_lossy();
+        let cwd_c = c_string(&cwd_text);
+        let mut master_fd = -1;
+        let mut child_pid = -1;
+        let spawned = unsafe {
+            hal_pty_spawn(
+                &mut master_fd,
+                &mut child_pid,
+                cwd_c.as_ptr(),
+                columns,
+                rows,
+            )
+        };
+        let output = if spawned == 0 {
+            vec![String::new()]
+        } else {
+            vec![String::from("Could not start the embedded shell.")]
+        };
+        Self {
+            master_fd,
+            child_pid,
+            output,
+            cursor_column: 0,
+            escape_state: 0,
+            escape_sequence: Vec::new(),
+            pending_input: VecDeque::new(),
+        }
+    }
+
+    fn process_csi(&mut self) {
+        match self.escape_sequence.as_slice() {
+            b"2J" | b"3J" => {
+                self.output.clear();
+                self.output.push(String::new());
+                self.cursor_column = 0;
+            }
+            b"H" | b"1;1H" => self.cursor_column = 0,
+            b"K" => {
+                if let Some(line) = self.output.last_mut() {
+                    line.truncate(self.cursor_column.min(line.len()));
+                }
+            }
+            b"2K" => {
+                if let Some(line) = self.output.last_mut() {
+                    line.clear();
+                }
+                self.cursor_column = 0;
+            }
+            _ => {}
+        }
+        self.escape_sequence.clear();
+    }
+
+    fn append_visible_byte(&mut self, byte: u8) {
+        match byte {
+            b'\r' => self.cursor_column = 0,
+            b'\n' => {
+                self.output.push(String::new());
+                self.cursor_column = 0;
+            }
+            8 | 127 => {
+                if self.cursor_column > 0 {
+                    self.cursor_column -= 1;
+                    if let Some(line) = self.output.last_mut() {
+                        if self.cursor_column < line.len() {
+                            line.remove(self.cursor_column);
+                        }
+                    }
+                }
+            }
+            b'\t' => {
+                let spaces = 8 - self.cursor_column % 8;
+                for _ in 0..spaces {
+                    self.append_visible_byte(b' ');
+                }
+            }
+            32..=126 | 128..=255 => {
+                let ch = if byte.is_ascii() { byte as char } else { '?' };
+                if let Some(line) = self.output.last_mut() {
+                    if self.cursor_column < line.len() {
+                        line.replace_range(
+                            self.cursor_column..self.cursor_column + 1,
+                            &ch.to_string(),
+                        );
+                    } else if line.len() < 512 {
+                        line.push(ch);
+                    }
+                    self.cursor_column = (self.cursor_column + 1).min(512);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn feed_output(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            match self.escape_state {
+                0 if byte == 0x1B => self.escape_state = 1,
+                0 => self.append_visible_byte(byte),
+                1 => {
+                    self.escape_state = match byte {
+                        b'[' => 2,
+                        b']' => 3,
+                        _ => 0,
+                    };
+                    self.escape_sequence.clear();
+                }
+                2 => {
+                    if self.escape_sequence.len() < 64 {
+                        self.escape_sequence.push(byte);
+                    } else {
+                        self.escape_sequence.clear();
+                    }
+                    if (0x40..=0x7E).contains(&byte) {
+                        self.process_csi();
+                        self.escape_state = 0;
+                    }
+                }
+                3 if byte == 0x07 => self.escape_state = 0,
+                3 if byte == 0x1B => self.escape_state = 4,
+                3 => {}
+                4 if byte == b'\\' => self.escape_state = 0,
+                4 if byte != 0x1B => self.escape_state = 3,
+                4 => {}
+                _ => self.escape_state = 0,
+            }
+        }
+        if self.output.len() > 256 {
+            let remove = self.output.len() - 256;
+            self.output.drain(..remove);
+        }
+    }
+
+    fn read_pending(&mut self) -> bool {
+        let mut changed = self.flush_input();
+        if self.master_fd < 0 {
+            return changed;
+        }
+        let mut buffer = [0 as c_char; 4096];
+        for _ in 0..8 {
+            let count =
+                unsafe { hal_pty_read(self.master_fd, buffer.as_mut_ptr(), buffer.len() as c_int) };
+            if count == -2 {
+                unsafe {
+                    hal_pty_close(self.master_fd, self.child_pid);
+                }
+                self.master_fd = -1;
+                self.child_pid = -1;
+                self.output.push(String::from("Shell exited."));
+                changed = true;
+                break;
+            }
+            if count < 0 {
+                self.close_shell();
+                self.output.push(String::from("Terminal I/O error."));
+                changed = true;
+                break;
+            }
+            if count <= 0 {
+                break;
+            }
+            let bytes =
+                unsafe { std::slice::from_raw_parts(buffer.as_ptr() as *const u8, count as usize) };
+            self.feed_output(bytes);
+            changed = true;
+        }
+        changed
+    }
+
+    fn write_key(&mut self, ch: u8) {
+        if self.master_fd < 0 {
+            return;
+        }
+        if self.pending_input.len() >= 4096 {
+            self.output
+                .push(String::from("Terminal input queue is full."));
+            return;
+        }
+        self.pending_input.push_back(ch);
+        self.flush_input();
+    }
+
+    fn flush_input(&mut self) -> bool {
+        let mut changed = false;
+        while let Some(byte) = self.pending_input.front().copied() {
+            let byte = byte as c_char;
+            let result = unsafe { hal_pty_write(self.master_fd, &byte, 1) };
+            if result == 1 {
+                self.pending_input.pop_front();
+            } else if result == 0 {
+                break;
+            } else {
+                self.close_shell();
+                self.output.push(String::from("Terminal input failed."));
+                changed = true;
+                break;
+            }
+        }
+        changed
+    }
+
+    fn close_shell(&mut self) {
+        if self.master_fd >= 0 || self.child_pid > 0 {
+            unsafe {
+                hal_pty_close(self.master_fd, self.child_pid);
+            }
+            self.master_fd = -1;
+            self.child_pid = -1;
+            self.pending_input.clear();
+        }
+    }
+}
+
+impl Drop for TerminalState {
+    fn drop(&mut self) {
+        self.close_shell();
+    }
+}
+
+struct PhiState {
+    path: PathBuf,
+    lines: Vec<String>,
+    cursor_row: usize,
+    cursor_column: usize,
+    scroll: usize,
+    dirty: bool,
+    status: String,
+}
+
+impl PhiState {
+    fn new() -> Self {
+        let path = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"))
+            .join("untitled.c");
+        let (lines, status) = match fs::read_to_string(&path) {
+            Ok(contents) => {
+                let lines: Vec<String> = contents.lines().map(String::from).collect();
+                (
+                    if lines.is_empty() {
+                        vec![String::new()]
+                    } else {
+                        lines
+                    },
+                    format!("Opened {}", path.display()),
+                )
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
+                vec![String::new()],
+                String::from("New file; Ctrl+S saves it."),
+            ),
+            Err(error) => (
+                vec![String::new()],
+                format!("Could not open {}: {}", path.display(), error),
+            ),
+        };
+        Self {
+            path,
+            lines,
+            cursor_row: 0,
+            cursor_column: 0,
+            scroll: 0,
+            dirty: false,
+            status,
+        }
+    }
+
+    fn save(&mut self) {
+        let mut contents = self.lines.join("\n");
+        contents.push('\n');
+        match fs::write(&self.path, contents) {
+            Ok(()) => {
+                self.dirty = false;
+                self.status = format!("Saved {}", self.path.display());
+            }
+            Err(error) => self.status = format!("Could not save: {}", error),
+        }
+    }
+}
+
 enum WindowKind {
     Welcome,
     Pile(PileState),
+    Terminal(TerminalState),
+    Phi(PhiState),
     Preview {
         path: PathBuf,
         lines: Vec<String>,
@@ -395,6 +707,23 @@ impl Desktop {
         self.add_window(fb, "Pile Manager", 620, 400, WindowKind::Pile(state));
     }
 
+    fn open_terminal(&mut self, fb: &Framebuffer) {
+        let (width, height) = new_window_size(fb, 680, 430);
+        let columns = ((width - 28) / 8).clamp(20, 160);
+        let rows = ((height - TITLEBAR_H - 16) / 16).clamp(5, 64);
+        self.add_window(
+            fb,
+            "Terminal",
+            680,
+            430,
+            WindowKind::Terminal(TerminalState::new(columns, rows)),
+        );
+    }
+
+    fn open_phi(&mut self, fb: &Framebuffer) {
+        self.add_window(fb, "Phi Editor", 680, 430, WindowKind::Phi(PhiState::new()));
+    }
+
     fn set_workspace(&mut self, workspace: usize) {
         self.workspace = workspace;
         if !self.windows.iter().any(|window| {
@@ -443,6 +772,8 @@ impl Desktop {
                     .unwrap_or_else(|| PathBuf::from("/home/mn2"));
                 self.open_pile(fb, home);
             }
+            Action::Terminal => self.open_terminal(fb),
+            Action::PhiEditor => self.open_phi(fb),
             Action::External(program, args) => {
                 self.status = format!(
                     "Opening {}...",
@@ -688,7 +1019,7 @@ fn draw_welcome(fb: *mut Framebuffer, theme: &Theme, window: &Window) {
                 fb,
                 x,
                 content_y + 40,
-                "Pile Manager browses folders and previews text files.",
+                "Terminal, Phi and Pile Manager open as desktop windows.",
                 theme.text,
                 SURFACE,
             );
@@ -721,7 +1052,7 @@ fn draw_welcome(fb: *mut Framebuffer, theme: &Theme, window: &Window) {
                 fb,
                 x,
                 content_y + 44,
-                "Pile Manager browses your files.",
+                "Open Terminal, Phi, or Pile Manager from Pixel Menu.",
                 theme.text,
                 SURFACE,
             );
@@ -949,6 +1280,86 @@ fn draw_preview(
     }
 }
 
+fn draw_terminal(fb: *mut Framebuffer, theme: &Theme, window: &Window, state: &TerminalState) {
+    let x = window.x + 8;
+    let top = window.y + TITLEBAR_H + 8;
+    let width = window.w - 16;
+    let bottom = window.y + window.h - 8;
+    let output_rows = ((bottom - top) / 16).max(1) as usize;
+    let columns = ((width - 12) / 8).max(1) as usize;
+    let first = state.output.len().saturating_sub(output_rows);
+    unsafe {
+        hal_fill_rect(fb, x, top, width, bottom - top, DARK);
+        for (row, line) in state.output.iter().skip(first).enumerate() {
+            let clipped: String = line.chars().take(columns).collect();
+            draw_text(fb, x + 6, top + row as i32 * 16, &clipped, theme.text, DARK);
+        }
+        if state.output.len() <= output_rows {
+            let cursor_row = state.output.len().saturating_sub(1);
+            if state.cursor_column < columns {
+                hal_fill_rect(
+                    fb,
+                    x + 6 + state.cursor_column as i32 * 8,
+                    top + cursor_row as i32 * 16 + 1,
+                    2,
+                    13,
+                    theme.accent,
+                );
+            }
+        }
+    }
+}
+
+fn draw_phi(fb: *mut Framebuffer, theme: &Theme, window: &Window, state: &PhiState) {
+    let x = window.x + 8;
+    let top = window.y + TITLEBAR_H + 8;
+    let width = window.w - 16;
+    let bottom = window.y + window.h - 32;
+    let rows = ((bottom - top) / 16).max(1) as usize;
+    let columns = ((width - 48) / 8).max(1) as usize;
+    let visible_cursor =
+        state.cursor_row >= state.scroll && state.cursor_row < state.scroll.saturating_add(rows);
+    unsafe {
+        hal_fill_rect(fb, x, top, width, bottom - top, DARK);
+        for row in 0..rows {
+            let line_index = state.scroll + row;
+            if line_index >= state.lines.len() {
+                break;
+            }
+            let y = top + row as i32 * 16;
+            if line_index == state.cursor_row {
+                hal_fill_rect(fb, x, y, width, 16, SURFACE);
+            }
+            draw_text(
+                fb,
+                x + 4,
+                y,
+                &format!("{:>3}", line_index + 1),
+                theme.accent_alt,
+                DARK,
+            );
+            let clipped: String = state.lines[line_index].chars().take(columns).collect();
+            draw_text(fb, x + 36, y, &clipped, theme.text, DARK);
+            if line_index == state.cursor_row && visible_cursor {
+                let cursor_column = state.cursor_column.min(columns);
+                hal_fill_rect(
+                    fb,
+                    x + 36 + cursor_column as i32 * 8,
+                    y + 1,
+                    2,
+                    13,
+                    theme.accent,
+                );
+            }
+        }
+        hal_fill_rect(fb, x, bottom + 2, width, 18, SURFACE);
+        let dirty = if state.dirty { " *" } else { "" };
+        let status = format!("{}{}  Ctrl+S save  Ctrl+Q close", state.status, dirty);
+        let clipped: String = status.chars().take((width / 8) as usize).collect();
+        draw_text(fb, x + 4, bottom + 3, &clipped, theme.accent_alt, SURFACE);
+    }
+}
+
 fn draw_window(fb: *mut Framebuffer, theme: &Theme, window: &Window, focused: bool) {
     let title_color = if focused { theme.accent } else { MUTED };
     unsafe {
@@ -1020,6 +1431,8 @@ fn draw_window(fb: *mut Framebuffer, theme: &Theme, window: &Window, focused: bo
     match &window.kind {
         WindowKind::Welcome => draw_welcome(fb, theme, window),
         WindowKind::Pile(state) => draw_pile(fb, theme, window, state),
+        WindowKind::Terminal(state) => draw_terminal(fb, theme, window, state),
+        WindowKind::Phi(state) => draw_phi(fb, theme, window, state),
         WindowKind::Preview {
             path,
             lines,
@@ -1334,6 +1747,127 @@ fn add_preview_window(
     desktop.focused = Some(id);
 }
 
+fn previous_char_column(line: &str, column: usize) -> usize {
+    line[..column.min(line.len())]
+        .char_indices()
+        .last()
+        .map(|(index, _)| index)
+        .unwrap_or(0)
+}
+
+fn next_char_column(line: &str, column: usize) -> usize {
+    line.char_indices()
+        .find(|(index, _)| *index > column)
+        .map(|(index, _)| index)
+        .unwrap_or(line.len())
+}
+
+fn handle_terminal_key(state: &mut TerminalState, ch: u8) {
+    state.write_key(ch);
+}
+
+fn poll_terminal_outputs(desktop: &mut Desktop) -> bool {
+    let mut changed = false;
+    for window in &mut desktop.windows {
+        if let WindowKind::Terminal(state) = &mut window.kind {
+            changed |= state.read_pending();
+        }
+    }
+    changed
+}
+
+fn handle_phi_key(state: &mut PhiState, ch: u8) -> bool {
+    match ch {
+        17 => return true,
+        19 => state.save(),
+        2 => {
+            state.cursor_column =
+                previous_char_column(&state.lines[state.cursor_row], state.cursor_column);
+        }
+        6 => {
+            state.cursor_column =
+                next_char_column(&state.lines[state.cursor_row], state.cursor_column);
+        }
+        16 => state.cursor_row = state.cursor_row.saturating_sub(1),
+        14 => state.cursor_row = (state.cursor_row + 1).min(state.lines.len() - 1),
+        8 | 127 => {
+            (state.cursor_row, state.cursor_column) =
+                model::backspace_editor(&mut state.lines, state.cursor_row, state.cursor_column);
+            state.dirty = true;
+        }
+        b'\r' | b'\n' if state.lines.len() < 2048 => {
+            (state.cursor_row, state.cursor_column) =
+                model::split_editor_line(&mut state.lines, state.cursor_row, state.cursor_column);
+            state.dirty = true;
+        }
+        b'\t' => {
+            for _ in 0..4 {
+                state.cursor_column = model::insert_editor_char(
+                    &mut state.lines,
+                    state.cursor_row,
+                    state.cursor_column,
+                    ' ',
+                );
+            }
+            state.dirty = true;
+        }
+        32..=126 if state.lines[state.cursor_row].len() < 256 => {
+            state.cursor_column = model::insert_editor_char(
+                &mut state.lines,
+                state.cursor_row,
+                state.cursor_column,
+                ch as char,
+            );
+            state.dirty = true;
+        }
+        _ => {}
+    }
+    let rows = 20;
+    if state.cursor_row < state.scroll {
+        state.scroll = state.cursor_row;
+    } else if state.cursor_row >= state.scroll + rows {
+        state.scroll = state.cursor_row + 1 - rows;
+    }
+    false
+}
+
+fn handle_embedded_key(desktop: &mut Desktop, ch: u8) -> bool {
+    let Some(id) = desktop.focused else {
+        return false;
+    };
+    let should_close = {
+        let Some(window) = desktop
+            .windows
+            .iter_mut()
+            .find(|window| window.id == id && window.workspace == desktop.workspace)
+        else {
+            return false;
+        };
+        match &mut window.kind {
+            WindowKind::Terminal(state) => {
+                if ch == 17 {
+                    true
+                } else {
+                    handle_terminal_key(state, ch);
+                    return true;
+                }
+            }
+            WindowKind::Phi(state) => handle_phi_key(state, ch),
+            _ => return false,
+        }
+    };
+    if should_close {
+        desktop.windows.retain(|window| window.id != id);
+        desktop.focused = desktop
+            .windows
+            .iter()
+            .rev()
+            .find(|window| window.workspace == desktop.workspace && !window.minimized)
+            .map(|window| window.id);
+    }
+    true
+}
+
 fn handle_key(
     desktop: &mut Desktop,
     fb: &mut Framebuffer,
@@ -1341,6 +1875,10 @@ fn handle_key(
     appearance: &mut Appearance,
     ch: u8,
 ) {
+    if handle_embedded_key(desktop, ch) {
+        return;
+    }
+
     if desktop.start_open {
         let rows = menu_visible_rows(fb.height as i32).min(MENU_ITEMS.len());
         let max_start = MENU_ITEMS.len().saturating_sub(rows);
@@ -1448,6 +1986,7 @@ fn handle_key(
                         b'k' => *scroll = scroll.saturating_sub(1),
                         _ => {}
                     },
+                    WindowKind::Terminal(_) | WindowKind::Phi(_) => {}
                     WindowKind::Welcome => {}
                 }
             }
@@ -1534,8 +2073,8 @@ fn handle_mouse_down(
             let action = match icon {
                 0 => Action::PileManager,
                 1 => Action::Welcome,
-                2 => Action::External("/mn2/apps/mn2-term", &[]),
-                _ => Action::External("/mn2/apps/mn2-phi", &[]),
+                2 => Action::Terminal,
+                _ => Action::PhiEditor,
             };
             desktop.launch(fb, theme, appearance, action);
             return;
@@ -1674,15 +2213,25 @@ fn handle_mouse_move(desktop: &mut Desktop, fb: &mut Framebuffer, x: i32, y: i32
 }
 
 fn run_desktop() -> Result<(), String> {
+    if unsafe { hal_console_acquire() } != 0 {
+        return Err(String::from(
+            "Could not take graphics-mode ownership of the active Linux tty.",
+        ));
+    }
+
     let mut fb: Framebuffer = unsafe { std::mem::zeroed() };
     fb.fb_fd = -1;
     let fb_device = c_string("/dev/fb0");
     if unsafe { hal_fb_init(&mut fb, fb_device.as_ptr()) } != 0 {
+        unsafe {
+            hal_console_release();
+        }
         return Err(String::from("Could not initialize the Linux framebuffer."));
     }
     if fb.headless_sim {
         unsafe {
             hal_fb_shutdown(&mut fb);
+            hal_console_release();
         }
         return Err(String::from(
             "PixelwateDE needs an active /dev/fb0 Linux framebuffer on this tty.",
@@ -1694,6 +2243,7 @@ fn run_desktop() -> Result<(), String> {
         unsafe {
             hal_input_shutdown();
             hal_fb_shutdown(&mut fb);
+            hal_console_release();
         }
         return Err(String::from(
             "No readable mouse device was found; PixelwateDE requires a pointer.",
@@ -1713,6 +2263,9 @@ fn run_desktop() -> Result<(), String> {
     let mut redraw = true;
     let mut displayed_clock = local_clock();
     loop {
+        if poll_terminal_outputs(&mut desktop) {
+            redraw = true;
+        }
         if redraw {
             unsafe {
                 hal_cursor_hide(&mut fb);
