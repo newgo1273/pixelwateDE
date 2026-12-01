@@ -2,7 +2,7 @@
 
 PixelwateDE is an experimental desktop environment for Debian-based Linux. It is designed to run directly on a Linux virtual terminal (TTY) and draw to the framebuffer, without requiring X11 or Wayland for its primary desktop session. The project is part of Monolithic2ic and is packaged as a Debian Live ISO and Debian packages.
 
-The live ISO build currently targets Debian 13 (Trixie) on amd64. Debian package metadata supports amd64 and arm64. The product codename in the source is 1.0 "Rocket"; the current Debian package version is 1.0-6.
+The live ISO build currently targets Debian 13 (Trixie) on amd64. Debian package metadata supports amd64 and arm64. The product codename in the source is 1.0 "Rocket"; the current Debian package version is 1.0-7.
 
 ## Development status
 
@@ -51,13 +51,13 @@ Boot `MN2D-Debian-Live.iso` in a VM before testing on physical hardware. The pro
 
 ## Install a Debian package
 
-The current source package version is `1.0-6`. A source version update does not publish a release: use these links only if the corresponding `1.0-6` assets have been published under the `v1.0.1` broker prerelease.
+The current source package version is `1.0-7`. A source version update does not publish a release: use these links only if the corresponding `1.0-7` assets have been published under the `v1.0.1` broker prerelease.
 
 ```bash
 # PC/amd64:
-wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-6_amd64.deb
+wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-7_amd64.deb
 # Raspberry Pi/arm64:
-wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-6_arm64.deb
+wget -O pixelwatede.deb https://github.com/newgo1273/pixelwateDE/releases/download/v1.0.1/pixelwatede_1.0-7_arm64.deb
 sudo apt install ./pixelwatede.deb
 ```
 

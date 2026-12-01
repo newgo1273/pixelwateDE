@@ -10,10 +10,11 @@ use std::process::Command;
 
 mod model;
 
-const HEADER_H: i32 = 40;
+const HEADER_H: i32 = 8;
 const TASKBAR_H: i32 = 36;
 const TITLEBAR_H: i32 = 26;
 const MENU_ROW_H: i32 = 23;
+const WINDOW_MARGIN: i32 = 8;
 const MAX_WINDOWS: usize = 12;
 
 const SURFACE: u32 = 0x202026;
@@ -103,6 +104,8 @@ extern "C" {
     fn hal_theme_load(theme: *mut Theme, path: *const c_char);
     fn hal_appearance_load(appearance: *mut Appearance);
     fn hal_console_acquire() -> c_int;
+    fn hal_console_vt_event() -> c_int;
+    fn hal_console_vt_ack(acquired: c_int) -> c_int;
     fn hal_console_release();
     fn hal_pty_spawn(
         master_fd: *mut c_int,
@@ -204,8 +207,8 @@ const MENU_ITEMS: &[MenuItem] = &[
         action: Action::External("/mn2/apps/mn2-pkgui", &[]),
     },
     MenuItem {
-        label: "Appearance",
-        glyph: "LOOK",
+        label: "System Settings",
+        glyph: "SETUP",
         action: Action::External("/mn2/apps/mn2-settings", &[]),
     },
     MenuItem {
@@ -289,6 +292,15 @@ impl TerminalState {
     }
 
     fn process_csi(&mut self) {
+        let moved_cursor = self.output.last().and_then(|line| {
+            model::terminal_cursor_after_csi(line, self.cursor_column, &self.escape_sequence)
+        });
+        if let Some(column) = moved_cursor {
+            self.cursor_column = column;
+            self.escape_sequence.clear();
+            return;
+        }
+
         match self.escape_sequence.as_slice() {
             b"2J" | b"3J" => {
                 self.output.clear();
@@ -540,7 +552,9 @@ impl PhiState {
 }
 
 enum WindowKind {
-    Welcome,
+    Welcome {
+        scroll: usize,
+    },
     Pile(PileState),
     Terminal(TerminalState),
     Phi(PhiState),
@@ -564,6 +578,14 @@ struct Window {
     kind: WindowKind,
 }
 
+#[derive(Clone, Copy)]
+struct IconContextMenu {
+    icon: usize,
+    x: i32,
+    y: i32,
+    hover: Option<usize>,
+}
+
 struct Desktop {
     windows: Vec<Window>,
     next_id: usize,
@@ -572,6 +594,9 @@ struct Desktop {
     start_open: bool,
     hover_menu: Option<usize>,
     hover_icon: Option<usize>,
+    context_menu: Option<IconContextMenu>,
+    calendar_open: bool,
+    notifications_open: bool,
     menu_scroll: usize,
     dragging: Option<(usize, i32, i32)>,
     cursor: (i32, i32),
@@ -587,26 +612,32 @@ unsafe fn draw_text(fb: *mut Framebuffer, x: i32, y: i32, value: &str, fg: u32, 
     hal_draw_text(fb, x, y, text.as_ptr(), fg, bg, false);
 }
 
-fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    value.max(low).min(high.max(low))
-}
-
 fn screen_size(fb: &Framebuffer) -> (i32, i32) {
     (fb.width as i32, fb.height as i32)
 }
 
 fn place_window(fb: &Framebuffer, w: i32, h: i32) -> (i32, i32) {
     let (screen_w, screen_h) = screen_size(fb);
-    let x = (screen_w - w) / 2;
+    let centered_x = (screen_w - w) / 2;
+    let x = if screen_w >= 640 {
+        centered_x.max(112.min(screen_w - w - 24))
+    } else {
+        centered_x
+    };
     let y = HEADER_H + (screen_h - HEADER_H - TASKBAR_H - h) / 2;
     model::clamp_window_position(x, y, w, h, screen_w, screen_h, HEADER_H + 4, TASKBAR_H)
 }
 
 fn new_window_size(fb: &Framebuffer, desired_w: i32, desired_h: i32) -> (i32, i32) {
     let (screen_w, screen_h) = screen_size(fb);
-    (
-        (screen_w - 24).min(desired_w).max(200),
-        (screen_h - 88).min(desired_h).max(128),
+    model::fit_window_size(
+        desired_w,
+        desired_h,
+        screen_w,
+        screen_h,
+        HEADER_H + 4,
+        TASKBAR_H,
+        WINDOW_MARGIN,
     )
 }
 
@@ -620,6 +651,9 @@ impl Desktop {
             start_open: false,
             hover_menu: None,
             hover_icon: None,
+            context_menu: None,
+            calendar_open: false,
+            notifications_open: false,
             menu_scroll: 0,
             dragging: None,
             cursor: (fb.width as i32 / 2, fb.height as i32 / 2),
@@ -664,7 +698,8 @@ impl Desktop {
             .windows
             .iter()
             .find(|window| {
-                matches!(&window.kind, WindowKind::Welcome) && window.workspace == self.workspace
+                matches!(&window.kind, WindowKind::Welcome { .. })
+                    && window.workspace == self.workspace
             })
             .map(|window| window.id)
         {
@@ -674,7 +709,13 @@ impl Desktop {
             self.raise(id);
             return;
         }
-        self.add_window(fb, "Welcome to PixelwateDE", 500, 306, WindowKind::Welcome);
+        self.add_window(
+            fb,
+            "Welcome to PixelwateDE",
+            640,
+            440,
+            WindowKind::Welcome { scroll: 0 },
+        );
     }
 
     fn open_pile(&mut self, fb: &Framebuffer, path: PathBuf) {
@@ -708,14 +749,24 @@ impl Desktop {
     }
 
     fn open_terminal(&mut self, fb: &Framebuffer) {
-        let (width, height) = new_window_size(fb, 680, 430);
+        let (available_w, available_h) = new_window_size(fb, 680, 430);
+        let width = if available_w < 680 {
+            (available_w * 85 / 100).max(200)
+        } else {
+            available_w
+        };
+        let height = if available_h < 430 {
+            (available_h * 85 / 100).max(128)
+        } else {
+            available_h
+        };
         let columns = ((width - 28) / 8).clamp(20, 160);
         let rows = ((height - TITLEBAR_H - 16) / 16).clamp(5, 64);
         self.add_window(
             fb,
             "Terminal",
-            680,
-            430,
+            width,
+            height,
             WindowKind::Terminal(TerminalState::new(columns, rows)),
         );
     }
@@ -764,6 +815,7 @@ impl Desktop {
     ) {
         self.start_open = false;
         self.hover_menu = None;
+        self.context_menu = None;
         match action {
             Action::Welcome => self.open_welcome(fb),
             Action::PileManager => {
@@ -908,30 +960,75 @@ fn open_pile_entry(state: &mut PileState, index: usize) -> Option<(PathBuf, Vec<
     Some((path, lines, String::from("Text preview (read-only)")))
 }
 
+fn icon_position(index: usize, width: i32, height: i32) -> (i32, i32) {
+    model::desktop_icon_position(index, width, height, HEADER_H, TASKBAR_H)
+}
+
+fn draw_pixel_icon(fb: *mut Framebuffer, x: i32, y: i32, index: usize, accent: u32) {
+    unsafe {
+        match index {
+            0 => {
+                hal_fill_rect(fb, x + 20, y + 9, 25, 16, 0xC58B4B);
+                hal_fill_rect(fb, x + 21, y + 7, 11, 4, 0xE2B66D);
+                hal_fill_rect(fb, x + 23, y + 13, 19, 9, accent);
+                hal_draw_rect(fb, x + 20, y + 9, 25, 16, DARK);
+                hal_fill_rect(fb, x + 27, y + 16, 3, 2, WHITE);
+                hal_fill_rect(fb, x + 34, y + 16, 3, 2, WHITE);
+            }
+            1 => {
+                hal_fill_rect(fb, x + 18, y + 8, 14, 18, 0xF5E9C9);
+                hal_fill_rect(fb, x + 33, y + 8, 14, 18, 0xFFF4D8);
+                hal_draw_rect(fb, x + 18, y + 8, 29, 18, DARK);
+                hal_fill_rect(fb, x + 32, y + 9, 2, 16, accent);
+                hal_fill_rect(fb, x + 21, y + 12, 8, 2, 0x5888B6);
+                hal_fill_rect(fb, x + 21, y + 17, 8, 2, 0x5888B6);
+                hal_fill_rect(fb, x + 36, y + 12, 8, 2, 0x5888B6);
+                hal_fill_rect(fb, x + 36, y + 17, 8, 2, 0x5888B6);
+            }
+            2 => {
+                hal_fill_rect(fb, x + 17, y + 6, 32, 21, 0xA7B7C7);
+                hal_fill_rect(fb, x + 20, y + 9, 26, 15, DARK);
+                hal_fill_rect(fb, x + 23, y + 13, 4, 2, 0x72D49A);
+                hal_fill_rect(fb, x + 27, y + 15, 2, 2, 0x72D49A);
+                hal_fill_rect(fb, x + 29, y + 17, 4, 2, 0x72D49A);
+                hal_fill_rect(fb, x + 29, y + 27, 8, 2, 0xA7B7C7);
+                hal_fill_rect(fb, x + 25, y + 29, 16, 2, 0xA7B7C7);
+            }
+            _ => {
+                hal_fill_rect(fb, x + 21, y + 5, 23, 24, 0xF5F1E8);
+                hal_draw_rect(fb, x + 21, y + 5, 23, 24, DARK);
+                hal_fill_rect(fb, x + 25, y + 10, 13, 2, accent);
+                hal_fill_rect(fb, x + 25, y + 15, 13, 2, 0x6E9BC0);
+                hal_fill_rect(fb, x + 25, y + 20, 10, 2, 0x6E9BC0);
+                hal_fill_rect(fb, x + 42, y + 7, 3, 15, 0xE7B84F);
+                hal_fill_rect(fb, x + 42, y + 7, 3, 3, 0xD96B58);
+                hal_fill_rect(fb, x + 42, y + 20, 3, 3, DARK);
+            }
+        }
+    }
+}
+
 fn draw_icon(
     fb: *mut Framebuffer,
     theme: &Theme,
     x: i32,
     y: i32,
+    icon: usize,
     label: &str,
-    glyph: &str,
     hovered: bool,
+    focused: bool,
 ) {
-    let fill = if hovered { MUTED } else { SURFACE };
+    let fill = if hovered || focused { MUTED } else { SURFACE };
     unsafe {
         hal_draw_bevel(fb, x + 5, y, 82, 44, true, theme.accent_alt, DARK, fill);
-        hal_fill_rect(fb, x + 14, y + 7, 64, 28, theme.accent);
-        draw_text(
-            fb,
-            x + 15 + (64 - glyph.len() as i32 * 8).max(0) / 2,
-            y + 14,
-            glyph,
-            WHITE,
-            theme.accent,
-        );
-        draw_text(fb, x, y + 50, label, theme.text, theme.bg);
-        if hovered {
+        draw_pixel_icon(fb, x + 14, y + 7, icon, theme.accent);
+        let label_color = if focused { WHITE } else { theme.text };
+        draw_text(fb, x, y + 50, label, label_color, theme.bg);
+        if hovered || focused {
             hal_draw_rect(fb, x + 1, y - 2, 90, 72, theme.accent_alt);
+        }
+        if focused {
+            hal_fill_rect(fb, x + 34, y + 69, 24, 2, theme.accent);
         }
     }
 }
@@ -983,86 +1080,150 @@ unsafe fn draw_logo(fb: *mut Framebuffer, x: i32, y: i32, width: usize, backgrou
     }
 }
 
-fn draw_welcome(fb: *mut Framebuffer, theme: &Theme, window: &Window) {
-    let x = window.x + 16;
-    let y = window.y + TITLEBAR_H + 14;
-    unsafe {
-        let mut content_y = y;
-        if window.h >= 240 {
-            let logo_width = (window.w - 32).clamp(160, LOGO_WIDTH as i32) as usize;
-            let logo_height = logo_width * LOGO_HEIGHT / LOGO_WIDTH;
-            draw_logo(
-                fb,
-                window.x + (window.w - logo_width as i32) / 2,
-                y,
-                logo_width,
-                theme.bg,
-            );
-            content_y += logo_height as i32 + 8;
-            draw_text(
-                fb,
-                x,
-                content_y,
-                "Runs on Linux tty1; no X11 or Wayland.",
-                theme.text,
-                SURFACE,
-            );
-            draw_text(
-                fb,
-                x,
-                content_y + 20,
-                "Move windows, switch workspaces, and launch apps.",
-                theme.text,
-                SURFACE,
-            );
-            draw_text(
-                fb,
-                x,
-                content_y + 40,
-                "Terminal, Phi and Pile Manager open as desktop windows.",
-                theme.text,
-                SURFACE,
-            );
-            draw_text(
-                fb,
-                x,
-                content_y + 60,
-                "PixelwateDE 1.0 'Rocket' - Code name Rocket.",
-                theme.accent_alt,
-                SURFACE,
-            );
+fn wrap_guide_text(text: &str, max_chars: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > max_chars {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+fn welcome_guide_lines(max_chars: usize) -> Vec<(String, bool)> {
+    let sections = [
+        ("ABOUT", true),
+        (
+            "PixelwateDE is a pixel-style Linux tty1 desktop. Use j/k to scroll this guide; S opens Pixel Menu.",
+            false,
+        ),
+        ("GET STARTED", true),
+        (
+            "Click a desktop icon or use Pixel Menu to open Pile Manager, Terminal, or Phi Editor. The Welcome button opens your home folder.",
+            false,
+        ),
+        ("DESKTOP BEHAVIOR", true),
+        (
+            "Drag title bars to move windows; use the title-bar buttons to minimize or close. Switch workspaces with the numbered taskbar buttons.",
+            false,
+        ),
+        (
+            "Windows stay within the desktop work area. Terminal uses a shell PTY in its own framed, movable window; Pile Manager previews files.",
+            false,
+        ),
+        ("CONTROLS AND SHORTCUTS", true),
+        (
+            "S: Pixel Menu   F: Pile Manager   G: Welcome Guide   1-4: switch workspace",
+            false,
+        ),
+        (
+            "Use the mouse to launch icons, select menu entries, drag windows, and browse files. Use j/k to scroll this guide.",
+            false,
+        ),
+        (
+            "Right-click an app icon for quick actions. Click N for desktop notices or the bottom-right clock for the calendar.",
+            false,
+        ),
+        (
+            "In Pile Manager, j/k selects entries, Enter opens, and Backspace goes to the parent folder. In Phi, Ctrl+S saves and Ctrl+Q closes.",
+            false,
+        ),
+        ("SYSTEM REQUIREMENTS", true),
+        (
+            "Linux framebuffer at /dev/fb0 with read/write access and a readable mouse input device. Start PixelwateDE from tty1.",
+            false,
+        ),
+        ("RELEASE INFORMATION", true),
+        ("PixelwateDE 1.0 'Rocket' - Monolithic2ic framebuffer desktop.", false),
+    ];
+    let mut lines = Vec::new();
+    for (text, heading) in sections {
+        if heading {
+            lines.push((text.to_string(), true));
         } else {
+            lines.extend(
+                wrap_guide_text(text, max_chars)
+                    .into_iter()
+                    .map(|line| (line, false)),
+            );
+        }
+    }
+    lines
+}
+
+fn welcome_guide_top(window: &Window) -> i32 {
+    window.y + TITLEBAR_H + if window.h >= 300 { 38 } else { 8 }
+}
+
+fn welcome_visible_rows(window: &Window) -> usize {
+    welcome_visible_rows_for_height(window.h)
+}
+
+fn welcome_visible_rows_for_height(height: i32) -> usize {
+    let footer_y = height - 36;
+    let guide_top = TITLEBAR_H + if height >= 300 { 38 } else { 8 };
+    ((footer_y - guide_top - 8) / 16).max(1) as usize
+}
+
+fn draw_welcome(fb: *mut Framebuffer, theme: &Theme, window: &Window, scroll: usize) {
+    let compact_banner = window.h >= 300;
+    let max_chars = ((window.w - 48) / 8).max(1) as usize;
+    let lines = welcome_guide_lines(max_chars);
+    let visible_rows = welcome_visible_rows(window);
+    let max_scroll = lines.len().saturating_sub(visible_rows);
+    let start = scroll.min(max_scroll);
+    let top = welcome_guide_top(window);
+    let footer_y = window.y + window.h - 36;
+    unsafe {
+        if compact_banner {
+            draw_logo(fb, window.x + 16, window.y + TITLEBAR_H + 7, 96, SURFACE);
             draw_text(
                 fb,
-                x,
-                content_y,
-                "PixelwateDE runs directly on tty1.",
+                window.x + 122,
+                window.y + TITLEBAR_H + 15,
+                "WELCOME GUIDE",
                 theme.accent_alt,
-                SURFACE,
-            );
-            draw_text(
-                fb,
-                x,
-                content_y + 22,
-                "No X11 or Wayland is needed.",
-                theme.text,
-                SURFACE,
-            );
-            draw_text(
-                fb,
-                x,
-                content_y + 44,
-                "Open Terminal, Phi, or Pile Manager from Pixel Menu.",
-                theme.text,
                 SURFACE,
             );
         }
-        let footer_y = window.y + window.h - 36;
+
+        for (row, (line, heading)) in lines.iter().skip(start).take(visible_rows).enumerate() {
+            draw_text(
+                fb,
+                window.x + 16,
+                top + row as i32 * 16,
+                line,
+                if *heading {
+                    theme.accent_alt
+                } else {
+                    theme.text
+                },
+                SURFACE,
+            );
+        }
+
+        let track_h = footer_y - top - 8;
+        if lines.len() > visible_rows && track_h > 0 {
+            let track_x = window.x + window.w - 10;
+            hal_fill_rect(fb, track_x, top, 3, track_h, DARK);
+            let thumb_h = (track_h * visible_rows as i32 / lines.len() as i32).max(10);
+            let thumb_y = top + (track_h - thumb_h) * start as i32 / max_scroll.max(1) as i32;
+            hal_fill_rect(fb, track_x, thumb_y, 3, thumb_h, theme.accent);
+        }
+
         hal_draw_bevel(
             fb,
-            x,
+            window.x + 16,
             footer_y,
-            190,
+            190.min(window.w - 32),
             25,
             true,
             theme.accent_alt,
@@ -1071,7 +1232,7 @@ fn draw_welcome(fb: *mut Framebuffer, theme: &Theme, window: &Window) {
         );
         draw_text(
             fb,
-            x + 10,
+            window.x + 26,
             footer_y + 4,
             "OPEN PILE MANAGER",
             WHITE,
@@ -1080,9 +1241,9 @@ fn draw_welcome(fb: *mut Framebuffer, theme: &Theme, window: &Window) {
         if window.w >= 420 {
             draw_text(
                 fb,
-                x + 202,
+                window.x + 218,
                 footer_y + 5,
-                "S menu  |  F files  |  1-4 workspaces",
+                "J/K scroll  |  S menu",
                 theme.text,
                 SURFACE,
             );
@@ -1338,19 +1499,19 @@ fn draw_phi(fb: *mut Framebuffer, theme: &Theme, window: &Window, state: &PhiSta
                 theme.accent_alt,
                 DARK,
             );
-            let clipped: String = state.lines[line_index].chars().take(columns).collect();
-            draw_text(fb, x + 36, y, &clipped, theme.text, DARK);
             if line_index == state.cursor_row && visible_cursor {
                 let cursor_column = state.cursor_column.min(columns);
                 hal_fill_rect(
                     fb,
                     x + 36 + cursor_column as i32 * 8,
-                    y + 1,
-                    2,
-                    13,
+                    y,
+                    8,
+                    16,
                     theme.accent,
                 );
             }
+            let clipped: String = state.lines[line_index].chars().take(columns).collect();
+            draw_text(fb, x + 36, y, &clipped, theme.text, DARK);
         }
         hal_fill_rect(fb, x, bottom + 2, width, 18, SURFACE);
         let dirty = if state.dirty { " *" } else { "" };
@@ -1429,7 +1590,7 @@ fn draw_window(fb: *mut Framebuffer, theme: &Theme, window: &Window, focused: bo
     }
 
     match &window.kind {
-        WindowKind::Welcome => draw_welcome(fb, theme, window),
+        WindowKind::Welcome { scroll } => draw_welcome(fb, theme, window, *scroll),
         WindowKind::Pile(state) => draw_pile(fb, theme, window, state),
         WindowKind::Terminal(state) => draw_terminal(fb, theme, window, state),
         WindowKind::Phi(state) => draw_phi(fb, theme, window, state),
@@ -1450,6 +1611,68 @@ fn menu_top(height: i32, rows: usize) -> i32 {
     (height - TASKBAR_H - rows as i32 * MENU_ROW_H - 14).max(HEADER_H + 2)
 }
 
+const ICON_MENU_WIDTH: i32 = 136;
+const ICON_MENU_ROW_H: i32 = 22;
+
+fn icon_context_item_count(icon: usize) -> usize {
+    if icon == 2 {
+        2
+    } else {
+        1
+    }
+}
+
+fn icon_context_menu_height(icon: usize) -> i32 {
+    8 + icon_context_item_count(icon) as i32 * ICON_MENU_ROW_H
+}
+
+fn icon_context_menu_hit(menu: IconContextMenu, x: i32, y: i32) -> Option<usize> {
+    let row = y - menu.y - 4;
+    if x < menu.x
+        || x >= menu.x + ICON_MENU_WIDTH
+        || row < 0
+        || row >= icon_context_item_count(menu.icon) as i32 * ICON_MENU_ROW_H
+    {
+        return None;
+    }
+    Some((row / ICON_MENU_ROW_H) as usize)
+}
+
+unsafe fn draw_icon_context_menu(fb: *mut Framebuffer, theme: &Theme, menu: IconContextMenu) {
+    let rows = icon_context_item_count(menu.icon);
+    hal_draw_bevel(
+        fb,
+        menu.x,
+        menu.y,
+        ICON_MENU_WIDTH,
+        icon_context_menu_height(menu.icon),
+        true,
+        theme.accent_alt,
+        DARK,
+        SURFACE,
+    );
+    for row in 0..rows {
+        let y = menu.y + 4 + row as i32 * ICON_MENU_ROW_H;
+        let fill = if menu.hover == Some(row) {
+            MUTED
+        } else {
+            SURFACE
+        };
+        if menu.hover == Some(row) {
+            hal_fill_rect(
+                fb,
+                menu.x + 5,
+                y,
+                ICON_MENU_WIDTH - 10,
+                ICON_MENU_ROW_H,
+                fill,
+            );
+        }
+        let label = if row == 0 { "Open" } else { "New window" };
+        draw_text(fb, menu.x + 12, y + 3, label, theme.text, fill);
+    }
+}
+
 fn local_clock() -> String {
     unsafe {
         let mut timestamp: c_long = 0;
@@ -1460,6 +1683,170 @@ fn local_clock() -> String {
             String::from("--:--")
         }
     }
+}
+
+fn local_date_parts() -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let mut timestamp: c_long = 0;
+        let mut local_time: LocalTime = std::mem::zeroed();
+        if time(&mut timestamp) == -1 || localtime_r(&timestamp, &mut local_time).is_null() {
+            return None;
+        }
+        Some((
+            local_time.year + 1900,
+            local_time.month,
+            local_time.month_day,
+            local_time.week_day,
+        ))
+    }
+}
+
+fn battery_status() -> Option<String> {
+    let supplies = fs::read_dir("/sys/class/power_supply").ok()?;
+    for supply in supplies.flatten() {
+        let path = supply.path();
+        if fs::read_to_string(path.join("type"))
+            .ok()
+            .map(|value| value.trim() == "Battery")
+            .unwrap_or(false)
+        {
+            let capacity = fs::read_to_string(path.join("capacity"))
+                .ok()
+                .and_then(|value| value.trim().parse::<u8>().ok())
+                .map(|value| format!("B{}%", value))
+                .unwrap_or_else(|| String::from("BAT"));
+            return Some(capacity);
+        }
+    }
+    None
+}
+
+fn month_name(month: i32) -> &'static str {
+    match month {
+        0 => "January",
+        1 => "February",
+        2 => "March",
+        3 => "April",
+        4 => "May",
+        5 => "June",
+        6 => "July",
+        7 => "August",
+        8 => "September",
+        9 => "October",
+        10 => "November",
+        _ => "December",
+    }
+}
+
+fn point_in_popover(x: i32, y: i32, width: i32, taskbar_y: i32, popover_h: i32) -> bool {
+    let (left, top, actual_w, actual_h) =
+        model::popover_rect(width, taskbar_y, 220, popover_h, HEADER_H);
+    x >= left && x < left + actual_w && y >= top && y < top + actual_h
+}
+
+unsafe fn draw_calendar_popup(fb: *mut Framebuffer, theme: &Theme, width: i32, taskbar_y: i32) {
+    let (x, y, popup_w, popup_h) = model::popover_rect(width, taskbar_y, 220, 202, HEADER_H);
+    hal_draw_bevel(
+        fb,
+        x,
+        y,
+        popup_w,
+        popup_h,
+        true,
+        theme.accent_alt,
+        DARK,
+        SURFACE,
+    );
+    let Some((year, month, day, _)) = local_date_parts() else {
+        draw_text(
+            fb,
+            x + 12,
+            y + 12,
+            "Calendar unavailable",
+            theme.text,
+            SURFACE,
+        );
+        return;
+    };
+    draw_text(
+        fb,
+        x + 12,
+        y + 10,
+        &format!("{} {}", month_name(month), year),
+        theme.accent_alt,
+        SURFACE,
+    );
+    let labels = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+    let cell_w = ((popup_w - 20) / 7).max(1);
+    for (column, label) in labels.iter().enumerate() {
+        draw_text(
+            fb,
+            x + 10 + column as i32 * cell_w,
+            y + 36,
+            label,
+            theme.text,
+            SURFACE,
+        );
+    }
+    let first_weekday = model::month_first_weekday(year, month);
+    let days = model::month_days(year, month);
+    for number in 1..=days {
+        let index = first_weekday + number - 1;
+        let column = index % 7;
+        let row = index / 7;
+        let cell_x = x + 8 + column * cell_w;
+        let cell_y = y + 58 + row * 20;
+        if number == day {
+            hal_fill_rect(fb, cell_x - 2, cell_y - 2, cell_w - 1, 18, theme.accent);
+        }
+        draw_text(
+            fb,
+            cell_x,
+            cell_y,
+            &number.to_string(),
+            if number == day { WHITE } else { theme.text },
+            if number == day { theme.accent } else { SURFACE },
+        );
+    }
+}
+
+unsafe fn draw_notifications_popup(
+    fb: *mut Framebuffer,
+    theme: &Theme,
+    width: i32,
+    taskbar_y: i32,
+    status: &str,
+) {
+    let (x, y, popup_w, popup_h) = model::popover_rect(width, taskbar_y, 220, 104, HEADER_H);
+    hal_draw_bevel(
+        fb,
+        x,
+        y,
+        popup_w,
+        popup_h,
+        true,
+        theme.accent_alt,
+        DARK,
+        SURFACE,
+    );
+    draw_text(
+        fb,
+        x + 12,
+        y + 10,
+        "Notifications",
+        theme.accent_alt,
+        SURFACE,
+    );
+    draw_text(
+        fb,
+        x + 12,
+        y + 34,
+        "No new system notifications",
+        theme.text,
+        SURFACE,
+    );
+    let status: String = status.chars().take(30).collect();
+    draw_text(fb, x + 12, y + 57, &status, theme.text, SURFACE);
 }
 
 fn draw_desktop(fb: *mut Framebuffer, theme: &Theme, desktop: &Desktop) {
@@ -1473,61 +1860,28 @@ fn draw_desktop(fb: *mut Framebuffer, theme: &Theme, desktop: &Desktop) {
             }
         }
 
-        hal_fill_rect(fb, 0, 0, width, HEADER_H, SURFACE);
-        hal_fill_rect(fb, 0, HEADER_H - 3, width, 3, theme.accent);
-        hal_fill_rect(fb, 10, 7, 19, 19, theme.accent);
-        hal_fill_rect(fb, 14, 11, 11, 11, WHITE);
-        hal_fill_rect(fb, 17, 8, 5, 17, theme.accent);
-        draw_text(fb, 36, 4, "PIXELWATEDE", WHITE, SURFACE);
-        let tagline = if width >= 500 {
-            "PIXELATED DESKTOP FOR TELETYPEWRITERS"
-        } else if width < 400 {
-            "TTY DESKTOP"
-        } else {
-            "TTY PIXEL DESKTOP"
-        };
-        draw_text(fb, 36, 21, tagline, theme.accent_alt, SURFACE);
-        for workspace in 0..4 {
-            let tx = width - 150 + workspace as i32 * 34;
-            if tx + 28 > width - 4 {
-                continue;
-            }
-            let fill = if desktop.workspace == workspace as usize {
-                theme.accent
-            } else {
-                DARK
-            };
-            hal_draw_bevel(
-                fb,
-                tx,
-                8,
-                27,
-                24,
-                desktop.workspace != workspace as usize,
-                theme.accent_alt,
-                DARK,
-                fill,
-            );
-            draw_text(fb, tx + 9, 12, &format!("{}", workspace + 1), WHITE, fill);
-        }
-
-        let icons = [
-            ("Pile Manager", "PILE"),
-            ("Welcome", "HELLO"),
-            ("Terminal", "TERM"),
-            ("Phi Editor", "EDIT"),
-        ];
-        let visible_icons =
-            ((taskbar_y - HEADER_H - 80) / 82 + 1).clamp(0, icons.len() as i32) as usize;
-        for (index, (label, glyph)) in icons.iter().take(visible_icons).enumerate() {
+        let icons = ["Pile Manager", "Welcome", "Terminal", "Phi Editor"];
+        let focused_icon = desktop
+            .focused
+            .and_then(|id| desktop.windows.iter().find(|window| window.id == id))
+            .and_then(|window| match &window.kind {
+                WindowKind::Pile(_) => Some(0),
+                WindowKind::Welcome { .. } => Some(1),
+                WindowKind::Terminal(_) => Some(2),
+                WindowKind::Phi(_) => Some(3),
+                WindowKind::Preview { .. } => None,
+            });
+        for (index, label) in icons.iter().enumerate() {
+            let (icon_x, icon_y) = icon_position(index, width, height);
             draw_icon(
                 fb,
                 theme,
-                14,
-                HEADER_H + 16 + index as i32 * 82,
+                icon_x,
+                icon_y,
+                index,
                 label,
-                glyph,
                 desktop.hover_icon == Some(index),
+                focused_icon == Some(index),
             );
         }
 
@@ -1536,10 +1890,16 @@ fn draw_desktop(fb: *mut Framebuffer, theme: &Theme, desktop: &Desktop) {
             let y = height - TASKBAR_H - 100;
             hal_draw_bevel(fb, x, y, 206, 76, true, theme.accent_alt, DARK, SURFACE);
             hal_fill_rect(fb, x + 8, y + 9, 5, 58, theme.accent);
-            draw_text(fb, x + 24, y + 12, "PIXELWATEDE", theme.accent_alt, SURFACE);
-            draw_text(fb, x + 24, y + 34, "TTY PIXEL DESKTOP", theme.text, SURFACE);
-            let status: String = desktop.status.chars().take(23).collect();
-            draw_text(fb, x + 24, y + 52, &status, theme.accent_alt, SURFACE);
+            draw_text(
+                fb,
+                x + 24,
+                y + 12,
+                "DESKTOP STATUS",
+                theme.accent_alt,
+                SURFACE,
+            );
+            let status: String = desktop.status.chars().take(25).collect();
+            draw_text(fb, x + 24, y + 38, &status, theme.text, SURFACE);
         }
 
         for window in desktop
@@ -1573,13 +1933,16 @@ fn draw_desktop(fb: *mut Framebuffer, theme: &Theme, desktop: &Desktop) {
             theme.accent,
         );
         draw_text(fb, 14, taskbar_y + 10, "PIXEL MENU", WHITE, theme.accent);
+        let battery = battery_status();
+        let (workspace_x, notifications_x, battery_x, clock_x) =
+            model::tray_layout(width, battery.is_some());
         let mut tx = 104;
         for window in desktop
             .windows
             .iter()
             .filter(|window| window.workspace == desktop.workspace)
         {
-            if tx + 110 >= width - 78 {
+            if tx + 110 >= workspace_x - 4 {
                 break;
             }
             let fill = if desktop.focused == Some(window.id) && !window.minimized {
@@ -1602,19 +1965,117 @@ fn draw_desktop(fb: *mut Framebuffer, theme: &Theme, desktop: &Desktop) {
             draw_text(fb, tx + 6, taskbar_y + 10, &title, WHITE, fill);
             tx += 110;
         }
-        let clock = local_clock();
+
+        for workspace in 0..4 {
+            let x = workspace_x + workspace as i32 * 22;
+            let fill = if desktop.workspace == workspace {
+                theme.accent
+            } else {
+                DARK
+            };
+            hal_draw_bevel(
+                fb,
+                x,
+                taskbar_y + 4,
+                19,
+                TASKBAR_H - 8,
+                desktop.workspace != workspace,
+                theme.accent_alt,
+                DARK,
+                fill,
+            );
+            draw_text(
+                fb,
+                x + 6,
+                taskbar_y + 10,
+                &(workspace + 1).to_string(),
+                WHITE,
+                fill,
+            );
+        }
         hal_draw_bevel(
             fb,
-            width - 72,
-            taskbar_y + 3,
-            68,
-            TASKBAR_H - 6,
-            false,
+            notifications_x,
+            taskbar_y + 4,
+            26,
+            TASKBAR_H - 8,
+            !desktop.notifications_open,
             theme.accent_alt,
             DARK,
-            DARK,
+            if desktop.notifications_open {
+                theme.accent
+            } else {
+                DARK
+            },
         );
-        draw_text(fb, width - 62, taskbar_y + 10, &clock, WHITE, DARK);
+        draw_text(
+            fb,
+            notifications_x + 9,
+            taskbar_y + 10,
+            "N",
+            WHITE,
+            if desktop.notifications_open {
+                theme.accent
+            } else {
+                DARK
+            },
+        );
+        if let Some(battery_x) = battery_x {
+            let battery_text = battery.as_deref().unwrap_or("BAT");
+            hal_draw_bevel(
+                fb,
+                battery_x,
+                taskbar_y + 4,
+                42,
+                TASKBAR_H - 8,
+                false,
+                theme.accent_alt,
+                DARK,
+                DARK,
+            );
+            draw_text(fb, battery_x + 3, taskbar_y + 10, battery_text, WHITE, DARK);
+        }
+        hal_draw_bevel(
+            fb,
+            clock_x,
+            taskbar_y + 3,
+            54,
+            TASKBAR_H - 6,
+            !desktop.calendar_open,
+            theme.accent_alt,
+            DARK,
+            if desktop.calendar_open {
+                theme.accent
+            } else {
+                DARK
+            },
+        );
+        draw_text(
+            fb,
+            clock_x + 5,
+            taskbar_y + 5,
+            &local_clock(),
+            WHITE,
+            if desktop.calendar_open {
+                theme.accent
+            } else {
+                DARK
+            },
+        );
+        if let Some((_, month, day, _)) = local_date_parts() {
+            draw_text(
+                fb,
+                clock_x + 5,
+                taskbar_y + 19,
+                &format!("{:02}/{:02}", day, month + 1),
+                theme.text,
+                if desktop.calendar_open {
+                    theme.accent
+                } else {
+                    DARK
+                },
+            );
+        }
 
         if desktop.start_open {
             let rows = menu_visible_rows(height).min(MENU_ITEMS.len());
@@ -1656,17 +2117,32 @@ fn draw_desktop(fb: *mut Framebuffer, theme: &Theme, desktop: &Desktop) {
                 draw_text(fb, 100, iy + 3, MENU_ITEMS[index].label, theme.text, fill);
             }
         }
+
+        if let Some(menu) = desktop.context_menu {
+            draw_icon_context_menu(fb, theme, menu);
+        }
+        if desktop.calendar_open {
+            draw_calendar_popup(fb, theme, width, taskbar_y);
+        } else if desktop.notifications_open {
+            draw_notifications_popup(fb, theme, width, taskbar_y, &desktop.status);
+        }
     }
 }
 
-fn hit_icon(x: i32, y: i32, height: i32) -> Option<usize> {
-    let icons = ["Pile Manager", "Welcome", "Terminal", "Phi Editor"];
-    let visible =
-        ((height - HEADER_H - TASKBAR_H - 80) / 82 + 1).clamp(0, icons.len() as i32) as usize;
-    (0..visible).find(|index| {
-        let top = HEADER_H + 16 + *index as i32 * 82;
-        x >= 14 && x < 104 && y >= top - 2 && y < top + 70
+fn hit_icon(x: i32, y: i32, width: i32, height: i32) -> Option<usize> {
+    (0..4).find(|index| {
+        let (icon_x, icon_y) = icon_position(*index, width, height);
+        x >= icon_x && x < icon_x + 96 && y >= icon_y - 2 && y < icon_y + 70
     })
+}
+
+fn icon_action(icon: usize) -> Action {
+    match icon {
+        0 => Action::PileManager,
+        1 => Action::Welcome,
+        2 => Action::Terminal,
+        _ => Action::PhiEditor,
+    }
 }
 
 fn window_at(desktop: &Desktop, x: i32, y: i32) -> Option<usize> {
@@ -1875,6 +2351,14 @@ fn handle_key(
     appearance: &mut Appearance,
     ch: u8,
 ) {
+    if ch == b'\x1b' && (desktop.calendar_open || desktop.notifications_open) {
+        desktop.calendar_open = false;
+        desktop.notifications_open = false;
+        return;
+    }
+    if ch == b'\x1b' && desktop.context_menu.take().is_some() {
+        return;
+    }
     if handle_embedded_key(desktop, ch) {
         return;
     }
@@ -1929,6 +2413,8 @@ fn handle_key(
             }
         }
         b's' | b'S' => {
+            desktop.calendar_open = false;
+            desktop.notifications_open = false;
             desktop.start_open = true;
             desktop.menu_scroll = 0;
             desktop.hover_menu = Some(0);
@@ -1955,6 +2441,8 @@ fn handle_key(
         b'j' | b'k' | b'\n' | b'\r' | 8 | 127 => {
             let mut open_index = None;
             if let Some(window) = desktop.focused_window_mut() {
+                let window_width = window.w;
+                let window_height = window.h;
                 match &mut window.kind {
                     WindowKind::Pile(state) => match ch {
                         b'j' => {
@@ -1987,7 +2475,16 @@ fn handle_key(
                         _ => {}
                     },
                     WindowKind::Terminal(_) | WindowKind::Phi(_) => {}
-                    WindowKind::Welcome => {}
+                    WindowKind::Welcome { scroll } => {
+                        let lines = welcome_guide_lines(((window_width - 48) / 8).max(1) as usize);
+                        let visible = welcome_visible_rows_for_height(window_height);
+                        let max_scroll = lines.len().saturating_sub(visible);
+                        match ch {
+                            b'j' => *scroll = (*scroll + 1).min(max_scroll),
+                            b'k' => *scroll = scroll.saturating_sub(1),
+                            _ => {}
+                        }
+                    }
                 }
             }
             if let Some(index) = open_index {
@@ -2007,9 +2504,78 @@ fn handle_mouse_down(
     y: i32,
 ) {
     let (width, height) = screen_size(fb);
+    let (x, y) = model::clamp_pointer_position(x, y, width, height);
+    desktop.cursor = (x, y);
     let taskbar_y = height - TASKBAR_H;
 
+    if desktop.calendar_open && point_in_popover(x, y, width, taskbar_y, 202) {
+        return;
+    }
+    if desktop.notifications_open && point_in_popover(x, y, width, taskbar_y, 104) {
+        return;
+    }
+    let calendar_was_open = desktop.calendar_open;
+    let notifications_was_open = desktop.notifications_open;
+    desktop.calendar_open = false;
+    desktop.notifications_open = false;
+
+    if let Some(menu) = desktop.context_menu {
+        let selected = icon_context_menu_hit(menu, x, y);
+        desktop.context_menu = None;
+        if let Some(item) = selected {
+            match (menu.icon, item) {
+                (2, 0) => {
+                    if let Some(id) = desktop
+                        .windows
+                        .iter()
+                        .rev()
+                        .find(|window| {
+                            window.workspace == desktop.workspace
+                                && matches!(&window.kind, WindowKind::Terminal(_))
+                        })
+                        .map(|window| window.id)
+                    {
+                        if let Some(window) =
+                            desktop.windows.iter_mut().find(|window| window.id == id)
+                        {
+                            window.minimized = false;
+                        }
+                        desktop.raise(id);
+                    } else {
+                        desktop.open_terminal(fb);
+                    }
+                }
+                (2, 1) => desktop.open_terminal(fb),
+                _ => desktop.launch(fb, theme, appearance, icon_action(menu.icon)),
+            }
+            return;
+        }
+    }
+
     if y >= taskbar_y {
+        let battery = battery_status();
+        let (workspace_x, notifications_x, battery_x, clock_x) =
+            model::tray_layout(width, battery.is_some());
+        if x >= clock_x && x < width - 4 {
+            desktop.calendar_open = !calendar_was_open;
+            return;
+        }
+        if x >= notifications_x && x < clock_x {
+            desktop.notifications_open = !notifications_was_open;
+            return;
+        }
+        if let Some(battery_x) = battery_x {
+            if x >= battery_x && x < notifications_x {
+                return;
+            }
+        }
+        if x >= workspace_x && x < workspace_x + 88 {
+            let workspace = ((x - workspace_x) / 22) as usize;
+            if workspace < 4 {
+                desktop.set_workspace(workspace);
+            }
+            return;
+        }
         if x >= 4 && x < 96 {
             desktop.start_open = !desktop.start_open;
             desktop.hover_menu = if desktop.start_open {
@@ -2026,7 +2592,7 @@ fn handle_mouse_down(
             .iter()
             .filter(|window| window.workspace == desktop.workspace)
         {
-            if task_x + 110 >= width - 78 {
+            if task_x + 110 >= workspace_x - 4 {
                 break;
             }
             if x >= task_x && x < task_x + 106 {
@@ -2069,14 +2635,8 @@ fn handle_mouse_down(
     }
 
     if window_at(desktop, x, y).is_none() {
-        if let Some(icon) = hit_icon(x, y, height) {
-            let action = match icon {
-                0 => Action::PileManager,
-                1 => Action::Welcome,
-                2 => Action::Terminal,
-                _ => Action::PhiEditor,
-            };
-            desktop.launch(fb, theme, appearance, action);
+        if let Some(icon) = hit_icon(x, y, width, height) {
+            desktop.launch(fb, theme, appearance, icon_action(icon));
             return;
         }
     }
@@ -2093,7 +2653,7 @@ fn handle_mouse_down(
                     window.y,
                     window.w,
                     window.h,
-                    matches!(&window.kind, WindowKind::Welcome),
+                    matches!(&window.kind, WindowKind::Welcome { .. }),
                 )
             })
         else {
@@ -2177,12 +2737,42 @@ fn handle_mouse_down(
     }
 }
 
+fn handle_mouse_right_down(desktop: &mut Desktop, fb: &Framebuffer, x: i32, y: i32) {
+    let (width, height) = screen_size(fb);
+    let (x, y) = model::clamp_pointer_position(x, y, width, height);
+    desktop.cursor = (x, y);
+    desktop.start_open = false;
+    desktop.hover_menu = None;
+    desktop.calendar_open = false;
+    desktop.notifications_open = false;
+    let icon = if window_at(desktop, x, y).is_none() {
+        hit_icon(x, y, width, height)
+    } else {
+        None
+    };
+    desktop.hover_icon = icon;
+    desktop.context_menu = icon.map(|icon| {
+        let menu_h = icon_context_menu_height(icon);
+        IconContextMenu {
+            icon,
+            x: x.clamp(0, (width - ICON_MENU_WIDTH).max(0)),
+            y: y.clamp(HEADER_H, (height - TASKBAR_H - menu_h).max(HEADER_H)),
+            hover: None,
+        }
+    });
+}
+
 fn handle_mouse_move(desktop: &mut Desktop, fb: &mut Framebuffer, x: i32, y: i32) -> bool {
     let (width, height) = screen_size(fb);
-    desktop.cursor = (clamp(x, 0, width - 1), clamp(y, 0, height - 1));
+    let (x, y) = model::clamp_pointer_position(x, y, width, height);
+    desktop.cursor = (x, y);
     let old_icon = desktop.hover_icon;
     let old_menu = desktop.hover_menu;
-    desktop.hover_icon = hit_icon(x, y, height);
+    let old_context_hover = desktop.context_menu.map(|menu| menu.hover);
+    if let Some(menu) = desktop.context_menu.as_mut() {
+        menu.hover = icon_context_menu_hit(*menu, x, y);
+    }
+    desktop.hover_icon = hit_icon(x, y, width, height);
     desktop.hover_menu = None;
     if desktop.start_open {
         let rows = menu_visible_rows(height).min(MENU_ITEMS.len());
@@ -2209,7 +2799,9 @@ fn handle_mouse_move(desktop: &mut Desktop, fb: &mut Framebuffer, x: i32, y: i32
         }
         return true;
     }
-    old_icon != desktop.hover_icon || old_menu != desktop.hover_menu
+    old_icon != desktop.hover_icon
+        || old_menu != desktop.hover_menu
+        || old_context_hover != desktop.context_menu.map(|menu| menu.hover)
 }
 
 fn run_desktop() -> Result<(), String> {
@@ -2262,11 +2854,36 @@ fn run_desktop() -> Result<(), String> {
     let mut desktop = Desktop::new(&fb);
     let mut redraw = true;
     let mut displayed_clock = local_clock();
+    let mut console_active = true;
     loop {
+        let vt_event = unsafe { hal_console_vt_event() };
+        if vt_event < 0 && console_active {
+            unsafe {
+                hal_cursor_hide(&mut fb);
+                hal_fb_clear(&mut fb, 0x000000);
+                hal_fb_flush_dirty(&mut fb);
+            }
+            if unsafe { hal_console_vt_ack(0) } != 0 {
+                return Err(String::from(
+                    "Could not release tty1 for a virtual-terminal switch.",
+                ));
+            }
+            console_active = false;
+            redraw = false;
+        } else if vt_event > 0 && !console_active {
+            if unsafe { hal_console_vt_ack(1) } != 0 {
+                return Err(String::from(
+                    "Could not reacquire tty1 after a virtual-terminal switch.",
+                ));
+            }
+            console_active = true;
+            redraw = true;
+        }
+
         if poll_terminal_outputs(&mut desktop) {
             redraw = true;
         }
-        if redraw {
+        if redraw && console_active {
             unsafe {
                 hal_cursor_hide(&mut fb);
                 draw_desktop(&mut fb, &theme, &desktop);
@@ -2283,6 +2900,9 @@ fn run_desktop() -> Result<(), String> {
                 displayed_clock = current_clock;
                 redraw = true;
             }
+            continue;
+        }
+        if !console_active {
             continue;
         }
         displayed_clock = local_clock();
@@ -2308,8 +2928,14 @@ fn run_desktop() -> Result<(), String> {
                 );
                 redraw = true;
             }
+            EV_MOUSE_DOWN if event.buttons & 2 != 0 => {
+                handle_mouse_right_down(&mut desktop, &fb, event.x, event.y);
+                redraw = true;
+            }
             EV_MOUSE_UP => {
+                handle_mouse_move(&mut desktop, &mut fb, event.x, event.y);
                 desktop.dragging = None;
+                redraw = true;
             }
             EV_KEY_DOWN => {
                 handle_key(
@@ -2334,5 +2960,35 @@ fn main() {
     if let Err(error) = run_desktop() {
         eprintln!("PixelwateDE: {}", error);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TerminalState;
+
+    #[test]
+    fn terminal_left_right_sequences_preserve_and_redraw_existing_text() {
+        let mut terminal = TerminalState {
+            master_fd: -1,
+            child_pid: -1,
+            output: vec![String::from("hello")],
+            cursor_column: 5,
+            escape_state: 0,
+            escape_sequence: Vec::new(),
+            pending_input: std::collections::VecDeque::new(),
+        };
+
+        terminal.feed_output(b"\x1b[D");
+        assert_eq!(terminal.output[0], "hello");
+        assert_eq!(terminal.cursor_column, 4);
+
+        terminal.feed_output(b"Xo\x1b[D");
+        assert_eq!(terminal.output[0], "hellXo");
+        assert_eq!(terminal.cursor_column, 5);
+
+        terminal.feed_output(b"\x1b[C");
+        assert_eq!(terminal.output[0], "hellXo");
+        assert_eq!(terminal.cursor_column, 6);
     }
 }

@@ -122,6 +122,8 @@ void hal_draw_text(mn2_fb_t *fb, int x, int y, const char *s, uint32_t fg, uint3
 
 /* Event-driven poll() Input Subsystem */
 int  hal_console_acquire(void);
+int  hal_console_vt_event(void);
+int  hal_console_vt_ack(int acquired);
 void hal_console_release(void);
 int  hal_pty_spawn(int *master_fd, int *child_pid, const char *working_directory,
                    int columns, int rows);

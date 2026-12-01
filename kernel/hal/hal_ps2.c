@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/kd.h>
+#include <linux/vt.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +47,13 @@ static int g_kbd_fd   = -1;
 static int g_kbd_flags = -1;
 static int g_console_fd = -1;
 static int g_console_mode = KD_TEXT;
+static struct vt_mode g_console_vt_mode;
+static struct sigaction g_previous_vt_release_action;
+static struct sigaction g_previous_vt_acquire_action;
+static int g_console_vt_mode_saved = 0;
+static int g_console_vt_actions_saved = 0;
+static volatile sig_atomic_t g_console_vt_release_pending = 0;
+static volatile sig_atomic_t g_console_vt_acquire_pending = 0;
 static pid_t g_pty_children[MAX_PTY_CHILDREN];
 static struct termios g_saved_termios;
 static int g_termios_saved = 0;
@@ -57,9 +65,30 @@ static uint8_t g_prev_btn = 0;
 static uint8_t g_mouse_packet[3];
 static size_t g_mouse_bytes = 0;
 
+static void console_vt_release_handler(int signal_number) {
+    (void)signal_number;
+    g_console_vt_release_pending = 1;
+}
+
+static void console_vt_acquire_handler(int signal_number) {
+    (void)signal_number;
+    g_console_vt_acquire_pending = 1;
+}
+
 static void restore_console_mode(void) {
     if (g_console_fd < 0) return;
+    if (g_console_vt_mode_saved) {
+        (void)ioctl(g_console_fd, VT_SETMODE, &g_console_vt_mode);
+        g_console_vt_mode_saved = 0;
+    }
     (void)ioctl(g_console_fd, KDSETMODE, g_console_mode);
+    if (g_console_vt_actions_saved) {
+        (void)sigaction(SIGUSR1, &g_previous_vt_release_action, NULL);
+        (void)sigaction(SIGUSR2, &g_previous_vt_acquire_action, NULL);
+        g_console_vt_actions_saved = 0;
+    }
+    g_console_vt_release_pending = 0;
+    g_console_vt_acquire_pending = 0;
     close(g_console_fd);
     g_console_fd = -1;
 }
@@ -116,8 +145,9 @@ int hal_console_acquire(void) {
     if (tty_fd < 0) return -1;
 
     int previous_mode = KD_TEXT;
+    struct vt_mode previous_vt_mode;
     if (ioctl(tty_fd, KDGETMODE, &previous_mode) != 0 ||
-        ioctl(tty_fd, KDSETMODE, KD_GRAPHICS) != 0) {
+        ioctl(tty_fd, VT_GETMODE, &previous_vt_mode) != 0) {
         int saved_errno = errno;
         close(tty_fd);
         errno = saved_errno;
@@ -126,6 +156,42 @@ int hal_console_acquire(void) {
 
     g_console_fd = tty_fd;
     g_console_mode = previous_mode;
+    g_console_vt_mode = previous_vt_mode;
+    g_console_vt_mode_saved = 1;
+
+    struct sigaction vt_action;
+    memset(&vt_action, 0, sizeof(vt_action));
+    vt_action.sa_handler = console_vt_release_handler;
+    sigemptyset(&vt_action.sa_mask);
+    if (sigaction(SIGUSR1, &vt_action, &g_previous_vt_release_action) != 0) {
+        int saved_errno = errno;
+        restore_console_mode();
+        errno = saved_errno;
+        return -1;
+    }
+    vt_action.sa_handler = console_vt_acquire_handler;
+    if (sigaction(SIGUSR2, &vt_action, &g_previous_vt_acquire_action) != 0) {
+        int saved_errno = errno;
+        (void)sigaction(SIGUSR1, &g_previous_vt_release_action, NULL);
+        restore_console_mode();
+        errno = saved_errno;
+        return -1;
+    }
+    g_console_vt_actions_saved = 1;
+
+    struct vt_mode active_vt_mode = previous_vt_mode;
+    active_vt_mode.mode = VT_PROCESS;
+    active_vt_mode.relsig = SIGUSR1;
+    active_vt_mode.acqsig = SIGUSR2;
+    active_vt_mode.frsig = 0;
+    if (ioctl(g_console_fd, VT_SETMODE, &active_vt_mode) != 0 ||
+        ioctl(g_console_fd, KDSETMODE, KD_GRAPHICS) != 0) {
+        int saved_errno = errno;
+        restore_console_mode();
+        errno = saved_errno;
+        return -1;
+    }
+
     if (atexit(restore_console_mode) != 0) {
         restore_console_mode();
         errno = ENOMEM;
@@ -149,6 +215,26 @@ int hal_console_acquire(void) {
         return -1;
     }
     return 0;
+}
+
+int hal_console_vt_event(void) {
+    if (g_console_vt_release_pending) {
+        g_console_vt_release_pending = 0;
+        return -1;
+    }
+    if (g_console_vt_acquire_pending) {
+        g_console_vt_acquire_pending = 0;
+        return 1;
+    }
+    return 0;
+}
+
+int hal_console_vt_ack(int acquired) {
+    if (g_console_fd < 0) {
+        errno = ENODEV;
+        return -1;
+    }
+    return ioctl(g_console_fd, VT_RELDISP, acquired ? VT_ACKACQ : 1);
 }
 
 void hal_console_release(void) {
