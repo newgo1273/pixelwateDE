@@ -87,6 +87,10 @@ def desktop_is_visible(text: str) -> bool:
     return "PIXELWATEDE" in text and "TTYPIXELDESKTOP" in text
 
 
+def is_live_boot_menu(text: str) -> bool:
+    return "FAILSAFEMODEUTILITIES" in text and "LIVESYSTEM" in text
+
+
 def run() -> None:
     require_commands()
     diagnostics_env = os.environ.get("QEMU_SMOKE_ARTIFACTS")
@@ -148,6 +152,7 @@ def run() -> None:
             deadline = time.monotonic() + BOOT_TIMEOUT_SECONDS
             last_monitor_error = "QEMU monitor is not ready yet"
             last_ocr_text = ""
+            boot_key_sent = False
             try:
                 while time.monotonic() < deadline:
                     if qemu.poll() is not None:
@@ -163,6 +168,13 @@ def run() -> None:
                         if screenshot_path.is_file():
                             last_ocr_text = screenshot_text(screenshot_path)
                             ocr_path.write_text(last_ocr_text, encoding="utf-8")
+                        if not boot_key_sent and is_live_boot_menu(last_ocr_text):
+                            monitor_command(monitor_path, "sendkey ret")
+                            (diagnostics / "boot-action.txt").write_text(
+                                "Detected Debian live GRUB menu; sent Enter once.\n",
+                                encoding="utf-8",
+                            )
+                            boot_key_sent = True
                         if screenshot_path.is_file() and desktop_is_visible(last_ocr_text):
                             print(
                                 "QEMU smoke test passed: PixelwateDE desktop marker "
