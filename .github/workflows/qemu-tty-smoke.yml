@@ -1,0 +1,52 @@
+name: QEMU tty smoke test
+
+on:
+  push:
+    branches:
+      - newgo1273-qemu-tty-smoke-test
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/qemu-tty-smoke.yml"
+      - "Makefile"
+      - "build_debian_live.sh"
+      - "apps/**"
+      - "debian-live/**"
+      - "kernel/**"
+      - "rootfs/**"
+      - "tools/pixelwate-de"
+      - "tools/qemu-tty-smoke.py"
+      - "wmde/**"
+
+permissions:
+  contents: read
+
+jobs:
+  qemu-tty:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install live-image and QEMU test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            debootstrap \
+            grub-efi-amd64-bin \
+            grub-pc-bin \
+            libcrypt-dev \
+            live-build \
+            mtools \
+            python3-pil \
+            qemu-system-x86 \
+            rustc \
+            squashfs-tools \
+            tesseract-ocr \
+            xorriso
+
+      - name: Build and boot Debian live ISO
+        run: python3 tools/qemu-tty-smoke.py
