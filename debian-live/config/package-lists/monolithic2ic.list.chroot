@@ -24,4 +24,4 @@ ca-certificates
 curl
 python3
 fonts-dejavu-core
-adwaita-gtk-theme
+gnome-themes-extra
