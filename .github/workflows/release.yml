@@ -4,17 +4,22 @@ on:
   push:
     branches:
       - main
+      - newgo1273-package-ci-safety
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
+      publish_release:
+        description: Publish the built packages to an existing prerelease
+        type: boolean
+        required: false
+        default: false
       release_tag:
         description: Existing prerelease tag to receive rebuilt packages
-        required: true
-        default: v1.0.1
+        required: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   debian-package:
@@ -67,9 +72,11 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
     needs: debian-package
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -93,8 +100,8 @@ jobs:
             [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
             gh release upload "$RELEASE_TAG" "${packages[@]}" --clobber
             gh release edit "$RELEASE_TAG" \
-              --title "PixelwateDE 1.0.1 'broker' (Pre-release)" \
-              --notes "Installable pre-release for testing, codename broker. This is not a final release. It packages the PixelwateDE 1.0 (Rocket) product." \
+              --title "PixelwateDE ${RELEASE_TAG#v} (Pre-release)" \
+              --notes "Installable pre-release for testing. This is not a final release. To check for updates after installing: sudo pixelwate-de update" \
               --prerelease
           else
             gh release create "$GITHUB_REF_NAME" \
