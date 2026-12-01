@@ -88,7 +88,7 @@ def desktop_is_visible(text: str) -> bool:
 
 
 def is_live_boot_menu(text: str) -> bool:
-    return "FAILSAFEMODEUTILITIES" in text and "LIVESYSTEM" in text
+    return "LIVESYSTEMAMD64" in text and "CMDLINEENTER" in text
 
 
 def run() -> None:
@@ -169,12 +169,13 @@ def run() -> None:
                             last_ocr_text = screenshot_text(screenshot_path)
                             ocr_path.write_text(last_ocr_text, encoding="utf-8")
                         if not boot_key_sent and is_live_boot_menu(last_ocr_text):
-                            monitor_command(monitor_path, "sendkey ret")
+                            boot_key_sent = True
                             (diagnostics / "boot-action.txt").write_text(
                                 "Detected Debian live GRUB menu; sent Enter once.\n",
                                 encoding="utf-8",
                             )
-                            boot_key_sent = True
+                            monitor_command(monitor_path, "sendkey ret")
+                            print("Detected Debian live menu; sent Enter once.")
                         if screenshot_path.is_file() and desktop_is_visible(last_ocr_text):
                             print(
                                 "QEMU smoke test passed: PixelwateDE desktop marker "
