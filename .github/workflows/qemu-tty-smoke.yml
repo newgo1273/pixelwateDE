@@ -25,6 +25,7 @@ permissions:
 jobs:
   qemu-tty:
     runs-on: ubuntu-24.04
+    container: debian:trixie
     timeout-minutes: 90
     steps:
       - name: Check out source
@@ -32,8 +33,8 @@ jobs:
 
       - name: Install live-image and QEMU test tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          apt-get update
+          apt-get install -y \
             build-essential \
             debootstrap \
             grub-efi-amd64-bin \
@@ -45,8 +46,15 @@ jobs:
             qemu-system-x86 \
             rustc \
             squashfs-tools \
+            sudo \
             tesseract-ocr \
             xorriso
+
+      - name: Report live-build version and supported options
+        run: |
+          dpkg-query -W -f='live-build=${Version}\n' live-build
+          lb --version
+          lb config --help
 
       - name: Build and boot Debian live ISO
         run: python3 tools/qemu-tty-smoke.py
