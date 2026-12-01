@@ -70,4 +70,16 @@ jobs:
           lb config --help
 
       - name: Build and boot Debian live ISO
+        id: smoke
+        env:
+          QEMU_SMOKE_ARTIFACTS: ${{ runner.temp }}/qemu-tty-smoke
         run: python3 tools/qemu-tty-smoke.py
+
+      - name: Upload QEMU diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-tty-smoke-diagnostics
+          path: ${{ runner.temp }}/qemu-tty-smoke/
+          if-no-files-found: ignore
+          retention-days: 7

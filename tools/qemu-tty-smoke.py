@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import socket
 import subprocess
@@ -59,7 +60,7 @@ def monitor_command(monitor_path: Path, command: str) -> str:
         return response.decode("utf-8", errors="replace")
 
 
-def desktop_is_visible(screenshot: Path) -> bool:
+def screenshot_text(screenshot: Path) -> str:
     from PIL import Image
 
     with Image.open(screenshot) as image:
@@ -79,12 +80,24 @@ def desktop_is_visible(screenshot: Path) -> bool:
     finally:
         enlarged.unlink(missing_ok=True)
 
-    text = "".join(character for character in result.stdout.upper() if character.isalnum())
+    return "".join(character for character in result.stdout.upper() if character.isalnum())
+
+
+def desktop_is_visible(text: str) -> bool:
     return "PIXELWATEDE" in text and "TTYPIXELDESKTOP" in text
 
 
 def run() -> None:
     require_commands()
+    diagnostics_env = os.environ.get("QEMU_SMOKE_ARTIFACTS")
+    diagnostics = (
+        Path(diagnostics_env)
+        if diagnostics_env
+        else Path(tempfile.mkdtemp(prefix="pixelwatede-qemu-diagnostics-"))
+    )
+    diagnostics.mkdir(parents=True, exist_ok=True)
+    print(f"QEMU diagnostics directory: {diagnostics}")
+
     with tempfile.TemporaryDirectory(prefix="pixelwatede-qemu-") as temporary:
         temp = Path(temporary)
         iso_path = temp / "debian-live.iso"
@@ -101,8 +114,9 @@ def run() -> None:
         )
 
         monitor_path = temp / "qemu-monitor.sock"
-        log_path = temp / "qemu.log"
-        screenshot_path = temp / "screen.ppm"
+        log_path = diagnostics / "qemu.log"
+        screenshot_path = diagnostics / "screen.ppm"
+        ocr_path = diagnostics / "screen.txt"
         with log_path.open("wb") as qemu_log:
             qemu = subprocess.Popen(
                 [
@@ -133,6 +147,7 @@ def run() -> None:
             )
             deadline = time.monotonic() + BOOT_TIMEOUT_SECONDS
             last_monitor_error = "QEMU monitor is not ready yet"
+            last_ocr_text = ""
             try:
                 while time.monotonic() < deadline:
                     if qemu.poll() is not None:
@@ -145,9 +160,10 @@ def run() -> None:
                         monitor_command(
                             monitor_path, f"screendump {screenshot_path}"
                         )
-                        if screenshot_path.is_file() and desktop_is_visible(
-                            screenshot_path
-                        ):
+                        if screenshot_path.is_file():
+                            last_ocr_text = screenshot_text(screenshot_path)
+                            ocr_path.write_text(last_ocr_text, encoding="utf-8")
+                        if screenshot_path.is_file() and desktop_is_visible(last_ocr_text):
                             print(
                                 "QEMU smoke test passed: PixelwateDE desktop marker "
                                 "is visible on the live tty."
@@ -160,6 +176,7 @@ def run() -> None:
                 raise RuntimeError(
                     f"PixelwateDE desktop was not detected within "
                     f"{BOOT_TIMEOUT_SECONDS}s ({last_monitor_error}); "
+                    f"last screenshot OCR: {last_ocr_text or '(no text detected)'}; "
                     f"QEMU output:\n{qemu_log_tail(log_path)}"
                 )
             finally:
