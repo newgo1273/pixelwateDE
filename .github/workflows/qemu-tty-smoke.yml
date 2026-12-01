@@ -8,10 +8,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: qemu-tty-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   qemu-tty:
     runs-on: ubuntu-24.04
-    container: debian:trixie
     timeout-minutes: 90
     steps:
       - name: Check out source
@@ -19,8 +22,22 @@ jobs:
 
       - name: Install live-image and QEMU test tools
         run: |
-          apt-get update
-          apt-get install -y \
+          sudo apt-get update
+          sudo apt-get install -y debian-archive-keyring
+          echo "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie main" \
+            | sudo tee /etc/apt/sources.list.d/debian-trixie.list >/dev/null
+          sudo tee /etc/apt/preferences.d/debian-trixie-live-build <<'EOF'
+          Package: live-build
+          Pin: release n=trixie
+          Pin-Priority: 990
+
+          Package: *
+          Pin: release n=trixie
+          Pin-Priority: 100
+          EOF
+          sudo apt-get update
+          apt-cache policy live-build
+          sudo apt-get install -y \
             build-essential \
             debootstrap \
             grub-efi-amd64-bin \
@@ -32,7 +49,6 @@ jobs:
             qemu-system-x86 \
             rustc \
             squashfs-tools \
-            sudo \
             tesseract-ocr \
             xorriso
 

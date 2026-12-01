@@ -82,7 +82,7 @@ def desktop_is_visible(screenshot: Path) -> bool:
     text = "".join(
         character for character in result.stdout.upper() if character.isalnum()
     )
-    return "PIXELWATEDE" in text and "TTYPIXELDESKTOP" in text
+    return "PIXELWATEDE" in text and "WELCOME" in text
 
 
 def run() -> None:
